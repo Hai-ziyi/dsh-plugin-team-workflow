@@ -1,0 +1,61 @@
+{
+  "name": "dsh-plugin-team-workflow",
+  "version": "0.4.0",
+  "private": true,
+  "description": "A four-role team workflow for DeepSeek Harness: role presets, named delegation, bounded review loops, three-layer team memory and hard human-in-the-loop approval gates.",
+  "type": "module",
+  "main": "./lib/index.js",
+  "types": "./lib/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./role-router": {
+      "types": "./lib/role-router.d.ts",
+      "default": "./lib/role-router.js"
+    },
+    "./git-diff": {
+      "types": "./lib/git-diff.d.ts",
+      "default": "./lib/git-diff.js"
+    },
+    "./workflow-tools": {
+      "types": "./lib/workflow-tools.d.ts",
+      "default": "./lib/workflow-tools.js"
+    },
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "src",
+    "scripts",
+    "test",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs && tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test test/*.test.mjs",
+    "verify:phase1": "node scripts/verify-phase1.mjs"
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.5"
+  },
+  "dependencies": {},
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "devDependencies": {
+    "@types/js-yaml": "^4.0.9",
+    "@types/node": "^24.0.0",
+    "js-yaml": "^4.1.0",
+    "typescript": "^5.9.0"
+  }
+}

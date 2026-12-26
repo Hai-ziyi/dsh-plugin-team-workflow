@@ -1,0 +1,7 @@
+# Verification-only: make the base subagent-control tools available at Host
+# scope for the synthetic main Agent (which has no preset in the minimal test
+# profile). Role presets deny these names, so role toolsets stay isolated.
+- id: tool-subagent-control
+  disabled: false
+  config:
+    interrupt: false

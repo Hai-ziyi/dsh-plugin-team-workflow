@@ -1,0 +1,184 @@
+{
+  "ok": true,
+  "phase": 2,
+  "profile": "team-wf-phase2-verify",
+  "checks": {
+    "mainToolsAndProtocol": {
+      "tools": [
+        "architect",
+        "coder",
+        "guardian",
+        "list_agents",
+        "ops",
+        "send_message",
+        "team_begin",
+        "team_escalate",
+        "team_handoff",
+        "team_record_review",
+        "team_status",
+        "wait_agent"
+      ],
+      "protocolChars": 1704
+    },
+    "slowBegin": {
+      "ok": true,
+      "workflowId": "tw-747b7c27-082c-4b14-850f-9094129df8ca",
+      "mode": "slow",
+      "status": "active",
+      "phase": "plan",
+      "round": 1,
+      "roundLimit": 3,
+      "nextRole": "architect",
+      "decision": "新需求：走慢路径，需要 Architect 方案和 Guardian 两段审查。",
+      "stateFile": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\team-workflow-phase2-live-dNaNsn\\.dsh\\team-workflow\\session-team-workflow-p2-f4a4b4c3-30de-4566-a5c8-35e08d82b7b5.json",
+      "nextStep": "Call team_handoff (role may be omitted; gate nextRole=architect) and use its action exactly."
+    },
+    "persistedState": {
+      "slow": {
+        "file": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\team-workflow-phase2-live-dNaNsn\\.dsh\\team-workflow\\session-team-workflow-p2-f4a4b4c3-30de-4566-a5c8-35e08d82b7b5.json",
+        "status": "completed",
+        "guardianSpawns": 1,
+        "reviews": 4
+      },
+      "fast": {
+        "file": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\team-workflow-phase2-live-dNaNsn\\.dsh\\team-workflow\\session-team-workflow-p2-387adea8-88c5-420b-a80f-a6407522d9f1.json",
+        "status": "completed",
+        "mode": "fast",
+        "reviews": 0
+      }
+    }
+  },
+  "namedTools": {
+    "architect": {
+      "tool": "architect",
+      "name": "team-architect",
+      "role": "architect",
+      "model": {
+        "provider": "deepseek-official",
+        "model": "deepseek-v4-pro"
+      },
+      "tools": [
+        "apply_patch",
+        "edit",
+        "glob",
+        "grep",
+        "read",
+        "write"
+      ]
+    },
+    "guardian": {
+      "tool": "guardian",
+      "name": "team-guardian",
+      "role": "guardian",
+      "model": {
+        "provider": "deepseek-official",
+        "model": "deepseek-v4-pro"
+      },
+      "tools": [
+        "git_diff",
+        "glob",
+        "grep",
+        "read"
+      ]
+    },
+    "coder": {
+      "tool": "coder",
+      "name": "team-coder",
+      "role": "coder",
+      "model": {
+        "provider": "deepseek-official",
+        "model": "deepseek-v4-pro"
+      },
+      "tools": [
+        "apply_patch",
+        "edit",
+        "glob",
+        "grep",
+        "pwsh",
+        "read",
+        "write"
+      ]
+    },
+    "ops": {
+      "tool": "ops",
+      "name": "team-ops",
+      "role": "ops",
+      "model": {
+        "provider": "deepseek-official",
+        "model": "deepseek-flash"
+      },
+      "tools": [
+        "apply_patch",
+        "edit",
+        "glob",
+        "grep",
+        "pwsh",
+        "read",
+        "write"
+      ]
+    }
+  },
+  "workflow": {
+    "guardianReuse": {
+      "firstSessionId": "30208728-320e-494d-b567-c54127c179d4",
+      "round2Action": "send_message",
+      "round2Target": "team-guardian",
+      "guardianStartEvents": 2,
+      "distinctGuardianSessionIds": [
+        "30208728-320e-494d-b567-c54127c179d4"
+      ]
+    },
+    "slow": {
+      "finalStatus": "completed",
+      "finalPhase": "done",
+      "roundsReviewed": 4,
+      "children": [
+        {
+          "role": "architect",
+          "name": "team-architect",
+          "sessionId": "5337ebd3-a594-4002-bc6b-504298bab905"
+        },
+        {
+          "role": "guardian",
+          "name": "team-guardian",
+          "sessionId": "30208728-320e-494d-b567-c54127c179d4"
+        },
+        {
+          "role": "coder",
+          "name": "team-coder",
+          "sessionId": "6fcaa2ee-f07b-4463-919a-06e44934a3d4"
+        },
+        {
+          "role": "ops",
+          "name": "team-ops",
+          "sessionId": "b1eece5e-3082-4033-bef4-e9a0019e9b0e"
+        }
+      ],
+      "finalLastReview": "pass"
+    }
+  },
+  "capAndFastPath": {
+    "maxRounds": {
+      "status": "escalated",
+      "reviews": 3,
+      "escalation": {
+        "reason": "max_rounds",
+        "message": "Guardian 在 plan 阶段第 3 轮仍判 fail；已达到每阶段最多 3 轮的上限，停止回环并上报用户。",
+        "phase": "plan",
+        "round": 3,
+        "at": "2026-12-26T13:52:33.142Z"
+      }
+    },
+    "fastPath": {
+      "mode": "fast",
+      "nextRole": "coder",
+      "decision": "已确认的本地小 bug：走快路径，直接委派 Coder 修复；不启动 Architect/Guardian 完整流程。",
+      "spawnedRoles": [
+        "coder"
+      ],
+      "reviewCount": 0,
+      "status": "completed"
+    }
+  },
+  "startedAt": "2026-12-26T13:52:30.194Z"
+}

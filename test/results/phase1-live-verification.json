@@ -1,0 +1,111 @@
+{
+  "ok": true,
+  "phase": 1,
+  "profile": "team-wf-phase2-verify",
+  "presetCount": 4,
+  "roles": [
+    {
+      "role": "architect",
+      "presetName": "Architect · 方案架构",
+      "model": {
+        "provider": "deepseek-official",
+        "model": "deepseek-v4-pro"
+      },
+      "modelSelectionRecorded": 1,
+      "personaSection": {
+        "name": "deployment:persona-prefix",
+        "order": 0,
+        "characters": 590
+      },
+      "tools": [
+        "apply_patch",
+        "edit",
+        "glob",
+        "grep",
+        "read",
+        "write"
+      ],
+      "composedPreset": "architect",
+      "testSessionId": "session-team-workflow-architect-fe955a06-be5f-4eb5-95f9-e7f38d1729b6"
+    },
+    {
+      "role": "guardian",
+      "presetName": "Guardian · 独立审查",
+      "model": {
+        "provider": "deepseek-official",
+        "model": "deepseek-v4-pro"
+      },
+      "modelSelectionRecorded": 1,
+      "personaSection": {
+        "name": "deployment:persona-prefix",
+        "order": 0,
+        "characters": 760
+      },
+      "tools": [
+        "git_diff",
+        "glob",
+        "grep",
+        "read"
+      ],
+      "composedPreset": "guardian",
+      "liveGitDiff": {
+        "via": "ctx.tools.execute → preset-scoped tool registry → git_diff",
+        "isError": false,
+        "exitCode": 0,
+        "containsFixtureChange": true,
+        "readOnlyCheck": "M probe.txt"
+      },
+      "testSessionId": "session-team-workflow-guardian-e124df70-0847-493a-b9d0-11ab647e083f"
+    },
+    {
+      "role": "coder",
+      "presetName": "Coder · 实施工程",
+      "model": {
+        "provider": "deepseek-official",
+        "model": "deepseek-v4-pro"
+      },
+      "modelSelectionRecorded": 1,
+      "personaSection": {
+        "name": "deployment:persona-prefix",
+        "order": 0,
+        "characters": 491
+      },
+      "tools": [
+        "apply_patch",
+        "edit",
+        "glob",
+        "grep",
+        "pwsh",
+        "read",
+        "write"
+      ],
+      "composedPreset": "coder",
+      "testSessionId": "session-team-workflow-coder-284f0ebe-fd9c-4258-a44d-8b8044ddfeff"
+    },
+    {
+      "role": "ops",
+      "presetName": "Ops · 发布运维",
+      "model": {
+        "provider": "deepseek-official",
+        "model": "deepseek-flash"
+      },
+      "modelSelectionRecorded": 1,
+      "personaSection": {
+        "name": "deployment:persona-prefix",
+        "order": 0,
+        "characters": 535
+      },
+      "tools": [
+        "apply_patch",
+        "edit",
+        "glob",
+        "grep",
+        "pwsh",
+        "read",
+        "write"
+      ],
+      "composedPreset": "ops",
+      "testSessionId": "session-team-workflow-ops-afdb5d01-c404-48ba-bf82-18f4e5f96b55"
+    }
+  ]
+}

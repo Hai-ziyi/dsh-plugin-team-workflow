@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Team workflow",
+    "description": "Adds four role presets, named delegation, bounded review loops, three-layer persistent team memory with per-role slices, and hard approval/ask gates for publishing and dangerous operations."
+  }
+}
