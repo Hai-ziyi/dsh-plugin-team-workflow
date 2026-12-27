@@ -96,7 +96,7 @@ test('phase 2 mounts four distinct spawn delegation tools pinned to the four pre
     })
   }
   const gate = byId.get('team-workflow-tools')
-  assert.deepEqual(gate, { id: 'team-workflow-tools', name: 'dsh-plugin-team-workflow/workflow-tools', config: {} })
+  assert.deepEqual(gate, { id: 'team-workflow-tools', name: 'dsh-plugin-team-workflow/workflow-tools', config: { hitl: 'on' } })
   assert.equal(manifest.exports['./workflow-tools'].default, './lib/workflow-tools.js')
   const toolNames = inserted
     .filter(row => row.name === '@deepseek-ai/dsh-tool-subagent')

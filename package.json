@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-team-workflow",
-  "version": "0.4.0",
+  "version": "0.6.1",
   "private": true,
   "description": "A four-role team workflow for DeepSeek Harness: role presets, named delegation, bounded review loops, three-layer team memory and hard human-in-the-loop approval gates.",
   "type": "module",
@@ -23,6 +23,7 @@
       "types": "./lib/workflow-tools.d.ts",
       "default": "./lib/workflow-tools.js"
     },
+    "./client": "./client.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg",
     "./package.json": "./package.json"
@@ -32,6 +33,7 @@
     "src",
     "scripts",
     "test",
+    "client.js",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
@@ -50,9 +52,18 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-plugin-manager"
+      ]
     }
   },
   "devDependencies": {
+    "@deepseek-ai/schemastery": "^3.20.1",
     "@types/js-yaml": "^4.0.9",
     "@types/node": "^24.0.0",
     "js-yaml": "^4.1.0",

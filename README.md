@@ -1,6 +1,6 @@
 # dsh-plugin-team-workflow
 
-DeepSeek Harness（DSH）的四角色团队工作流插件。当前版本 **0.4.0**，四个阶段全部完成：四角色预设与委派、显式交接与有界循环、三层团队记忆与硬 HITL 节点、AGENTS.md 项目规则与独立分发。
+DeepSeek Harness（DSH）的四角色团队工作流插件。当前版本 **0.6.1**，四个阶段全部完成，并加入可配置 HITL 审批强度（`on` / `off` / `auto`）及 Plugins 图形化配置页、记忆语义、任务隔离、委派硬 gate 与凭据脱敏加固。
 
 ## 当前能力
 
@@ -80,7 +80,42 @@ DeepSeek Harness（DSH）的四角色团队工作流插件。当前版本 **0.4.
 - 工作区根目录 `AGENTS.md`（主 Agent 与角色自动读取）固化：小 bug 快路径、其余慢路径；未通过 Guardian 终审 pass 不得 commit/tag/push/发布；产物与审查历史只追加不覆盖；对外发布先取得一次性明确批准；令牌只记位置不记值。
 - `tools/pre-execute` 同时强制 **终审 pass 门槛**：`git commit` / `git tag` 在实施阶段 Guardian 终审 pass 之前返回 `TEAM_WORKFLOW_PASS_REQUIRED`；`git push` / 发布同样先检查终审 pass，再走一次性 approval。不存在“用一次批准绕过未通过审查”的路径。
 - 历史目录 `.dsh/team-workflow/history/<workflow-id>/`：每轮 Guardian 审查追加 `TASK-<序号>-<phase>-r<round>.md` 与 `review-<序号>-<phase>-r<round>.json`；使用 `flag: 'wx'` 独占创建，重复保存不覆盖旧轮次。主 TASK.md 可继续修订，但每轮快照不可变。
-- 打包产物为 `dist/dsh-plugin-team-workflow-0.4.0.tgz`（`pnpm pack`）；tarball 只含运行时代码/资产/测试夹具/说明，不含 `node_modules`、`~/.dsh` 或本机绝对路径。运行时 `dependencies` 为空，`devDependencies` 只用于构建与测试，安装为 tarball 依赖时不会安装 devDependencies。
+- 打包产物为 `dist/dsh-plugin-team-workflow-0.6.1.tgz`（`pnpm pack`）；tarball 只含运行时代码/资产/测试夹具/说明，不含 `node_modules`、`~/.dsh` 或本机绝对路径。运行时 `dependencies` 为空，`devDependencies` 只用于构建与测试，安装为 tarball 依赖时不会安装 devDependencies。
+
+### 版本 0.5.0 的修复与加固
+
+- **快路径语义修正**：fast path 完成只写 `trigger:fast-fix-completed`（“快路径完成，不是发布记录”），不再误写“发布流程完成 / trigger:release-completed”；慢路径 Ops 完成才写 release 触发。
+- **任务隔离**：`team_begin` 记录当前根 `TASK.md` 的 baseline。慢路径第一轮 Architect 若看到 `TASK.md` 仍与 baseline 字节相同，判定为上一个任务遗留，不注入下游；Architect 重写后才生效。快路径不再继承旧 `TASK.md`，改为从本次 `title/request` 生成有限的“快路径任务简报”，提示词不会混入旧插件/旧任务规格。
+- **技术栈检测**：除 workspace 根目录外，还汇总一层子目录里带 `package.json`/`tsconfig.json` 等 manifest 的子项目技术栈。
+- **命名委派工具硬 gate**：`tools/pre-execute` 现在也拦截 `architect/guardian/coder/ops` 工具。必须存在当前 phase/round 的 `team_handoff`、`actionTool` 匹配、`name` 与 `prompt` 与 handoff 完全一致（带 SHA-256 摘要）、且只能消费一次；主 Agent 不能再绕过 `team_handoff` 直接 spawn 或修改交接 prompt。
+- **凭据脱敏**：写入项目记忆/团队共识/自动沉淀前统一脱敏常见 GitHub token、`sk-` API key、AWS Access Key、Slack token、Bearer token 以及 `token=/password:` 形态，记录 `[REDACTED...]`，避免模型误把密钥写入持久化记忆。
+
+### 版本 0.6.0：HITL 审批强度（hitl 三档）
+
+`team-workflow-tools` 新增配置项 `hitl`，在 `cordis.patch.yml` 的 `team-workflow-tools.config` 设置，默认 `"on"`。`Config` 用零依赖 Standard Schema v1 校验，非法值在 Cordis 激活前报 `ValidationError`：
+
+| hitl | 对外发布 / 危险 shell 命令 | approval policy 互动 |
+|---|---|---|
+| `"on"`（默认，保持 0.5.0 现状） | 一律硬拦截，写 pending，主 Agent 必须调用 `team_request_approval`；`never` 下 `approval.request` 返回 `rejected`，工作流会卡住/升级 | 不读取 policy；`never` 下不可执行 |
+| `"off"` | **完全不进入审批**，直接放行；不写 pending、不调用 approval | 无论 `ask` / `never` 都放行；只适合完全信任 AI 的场景 |
+| `"auto"` | 执行前读当前根 Session 的有效 approval policy：`never` 直接放行；`ask` 走正常审批（pending → `team_request_approval` → allowed-once/rejected） | 需要 approval 服务的只读 policy 查询，详见下文 |
+
+**终审 pass 门槛不受 hitl 影响**：三个档位下，`git commit` / `git tag` / `git push` / 发布在实施阶段 Guardian 终审 pass 之前仍返回 `TEAM_WORKFLOW_PASS_REQUIRED`；`hitl: off` 和 `auto+never` 只跳过“审批”这一层，不跳过审查纪律。`hitl: on` 的现有行为与全部回归测试保持不变。
+
+**auto 如何读取 policy（按 DSH 0.3.0-rc.5 的 `dsh-user-approval` 源码）**：`ApprovalService` 没有公开的 `getEffectivePolicy(agent)` 方法，但公开了 `overrideOf(session)`（最近一次 `approval/policy` override，或缺省 `undefined`）和公开的 `config.policy`（部署默认值）。本插件按 `overrideOf(root.session) ?? config.policy ?? 'ask'` 在 pre-execute 时只读计算有效 policy；这是当前版本的可靠路径，`never → 直接放行`、`ask → 正常审批` 均按此判定。
+
+**无只读接口时的 fallback 边界与误判风险**：如果未来或第三方 approval 服务既没有 `overrideOf` 也没有公开的 `config.policy`，`hitl: auto` 无法可靠区分 `never` 的“策略自动拒绝”和 answerer 的“用户主动拒绝”——两者 `approval.request` 都返回 `'rejected'`（`never` 由服务在 dispatch 前直接返回；human reject 也返回同一词表）。出于安全，fallback 不会把 `rejected` 当作信任放行，而是退化为正常 HITL 流程（写 pending，由 `team_request_approval` 调用 `approval.request`；`rejected` 使工作流升级为 `escalated`）。因此 fallback 下 `never` 可能仍被拦截（`auto` 表现得像 `on`），这是已知误判/降级风险；要真正达到 `never` 自动放行，请使用带有上述只读字段的 DSH 版本或显式使用 `hitl: "off"`。`approval.request` 的词表：`allowed-once`（唯一授权）、`rejected`（策略/用户/answerer 拒绝）、`cancelled`（signal abort）、`unavailable`（缺失/抛错/非法 answerer，fail-closed）。
+
+### 版本 0.6.1：插件图形化配置
+
+`team-workflow-tools.config.hitl` 现在不仅可在 `cordis.patch.yml` 修改，也出现在 DSH 的 Plugins 图形界面：
+
+1. 打开侧栏 **Plugins / 插件**，进入已安装的 **dsh-plugin-team-workflow** 详情页。
+2. 在该行 `team-workflow-tools` 右侧找到 **Configure / 配置** 按钮（由本 bundle 的浏览器半边注册 `plugins.row.config`，key 为 `dsh-plugin-team-workflow#team-workflow-tools`）。
+3. 在配置页用下拉框选择 **on — 强制审批 / off — 信任放行 / auto — never 放行，ask 审批**。选择后立即保存到当前 profile 的配置覆盖层。
+4. 该字段是 schemastery `.volatile()`：Host settings 暴露命名空间 `team-workflow-tools`，浏览器通过 `ctx.configForms` 写入 revision-fenced 的 `hitl` 路径，插件无需重启，下一次 pre-execute 即读取新值（测试 `volatile hitl config is re-read on every pre-execute call` 覆盖）。
+
+实现细节：`workflow-tools` 的 `Config` 改为 `@deepseek-ai/schemastery` 的 `z.object({ hitl: z.union([...]).default('on').description(...).volatile() })`；这是 DSH settings 生成可编辑表单与 JSON schema（`Config.listConfigs` 返回 `status: schema`、字段带 `volatile: true`）所必需的。`@deepseek-ai/schemastery` 仅作为 devDependency 用于本地类型/测试，运行时由 DSH 宿主提供；新增根文件 `client.js` 用 `window.__ModuleLoader__.load` 注册浏览器配置页，纯 React 实现、跟随主题 CSS 变量、无额外运行时 npm 依赖。
 
 ## 文件结构
 
@@ -95,10 +130,11 @@ DeepSeek Harness（DSH）的四角色团队工作流插件。当前版本 **0.4.
 | `src/workflow-tools.ts` | 9 个编排工具、协议/记忆切片注入、subagent 事件捕获、`tools/pre-execute` 硬 gate、approval/ask 接线 |
 | `src/team-memory.ts` | 三层记忆文件、自动沉淀、去重、时间戳、compaction、按角色切片文本 |
 | `src/team-approval.ts` | shell 危险/发布分类、pending approval 存储、一次性 grant 匹配与消费 |
+| `client.js` | 浏览器半边：Plugins 行配置页（`plugins.row.config`），读写 volatile `hitl` |
 | `scripts/build.mjs` | TS 类型剥离构建 + `tsc` 声明 |
 | `scripts/verify-phase1.mjs` / `verify-phase2.mjs` / `verify-phase3.mjs` | 隔离 profile 的分阶段运行时验证 |
 | `scripts/verify-phase3.mjs` | 自动沉淀、角色切片、新会话恢复、发布前拦截、allowed-once、rejected、ask 节点 |
-| `test/*.test.mjs` | 41 个静态/单元/假宿主集成测试（记忆、切片、分类、approval、终审 pass 门槛、历史归档、gate、diff、角色） |
+| `test/*.test.mjs` | 53 个静态/单元/假宿主集成测试（hitl 配置校验与热更新、off/auto never/auto ask/未知 policy fallback、三档终审 pass 门槛；以及记忆、切片、分类、approval、历史归档、委派硬 gate、脱敏、任务隔离、gate、diff、角色） |
 | `test/results/phase*-live-verification.json` | 运行时证据 |
 | `locale/en.json` / `locale/zh.json` / `icon.svg` | Plugins 标题、描述、图标 |
 
@@ -125,17 +161,23 @@ pnpm run build
 pnpm pack --pack-destination dist
 ```
 
-得到 `dist/dsh-plugin-team-workflow-0.4.0.tgz`；将它复制到另一台机器后，在 DSH **Plugins → Add plugin** 选择该 tarball（或通过 `dsh plugin --profile <profile> add <tgz 路径>`）。本机已用**相同的 tarball 安装到全新的隔离 profile** 做等价验证（见下方阶段 4 验证），tarball 内无 `node_modules`、无本机绝对路径、无 profile 状态文件。
+得到 `dist/dsh-plugin-team-workflow-0.6.1.tgz`；将它复制到另一台机器后，在 DSH **Plugins → Add plugin** 选择该 tarball（或通过 `dsh plugin --profile <profile> add <tgz 路径>`）。本机已用**相同的 tarball 安装到全新的隔离 profile** 做等价验证（见下方分发验证），tarball 内无 `node_modules`、无本机绝对路径、无 profile 状态文件。
 
-### 把 approval 预设切到 ask
+### HITL 审批强度（on / off / auto）与把 approval 预设切到 ask
 
-DSH 默认的 `danger-full-access` 权限预设是 `approval: never`——这种策略下，Ops 的 `git push` 等仍会被硬拦截，但 `team_request_approval` 会确定性地得到 `rejected`，不会弹窗。要真正看到并批准 HITL 节点：
+先按场景选择 `team-workflow-tools.config.hitl`：
 
-1. 在 DSH **权限预设** 下拉框（会话输入框旁）选择 **Workspace write**（`workspace-write` + `approval: ask`）；或创建/编辑自定义权限预设，把 `approval` 设为 `ask`。
-2. 确认当前桌面客户端连接着 answers（Web/Desktop 正常自带 approval 卡片）；无人应答、超时或 `never` 都按 fail-closed 处理，不会放行。
-3. 让 Ops 执行 `git push` / `npm publish` 等，pre-execute 返回 `TEAM_HITL_APPROVAL_REQUIRED`；主 Agent 调 `team_request_approval` 后界面出现一次性批准卡片。用户批准（`allowed-once`）后主 Agent 再次 `team_handoff`，让同一角色重试精确命令；批准只生效一次。
+1. **`hitl: "on"`（默认）**：希望每次都看到审批卡片并保留最强审计；必须在会话里使用 `ask` policy，否则 `never` 会确定性返回 `rejected`，Ops 的外发命令卡住。请按下面步骤把权限预设切到 `Workspace write` / `approval: ask`。
+2. **`hitl: "off"`**：完全信任 AI、不需要任何外发审批；包括 `never` 预设下也直接放行 `git push` / `npm publish` / 危险命令。**不写 pending、不弹窗、不调用 approval**；终审 pass 门槛仍在。
+3. **`hitl: "auto"`**：希望“`never` 信任放行、`ask` 严格审批”。在 `never` 预设下直接放行；把权限预设切到 `ask` 后，无需改插件配置，自动回到审批流程。这是推荐的全能档位。
 
-当前实际 desktop 会话是 `danger-full-access / never`，因此实际使用时需按上一步切换预设，插件不会绕过用户策略。
+切 `ask` 的步骤：
+
+1. 在 DSH **权限预设** 下拉框（会话输入框旁）选择 **Workspace write / 工作区内修改**（`workspace-write` + `approval: ask`）；或创建/编辑自定义权限预设，把 `approval` 设为 `ask`。也可在输入框发送 `/permission workspace-write`。
+2. 确认当前桌面客户端连接着 answers（Web/Desktop 正常自带 approval 卡片）；无人应答、超时或 `never` 都按 fail-closed 处理，不会放行。`hitl: auto` 下，`never` 则直接放行。
+3. `hitl: on` 或 `auto + ask` 时，让 Ops 执行 `git push` / `npm publish` 等，pre-execute 返回 `TEAM_HITL_APPROVAL_REQUIRED`；主 Agent 调 `team_request_approval` 后界面出现一次性批准卡片。用户批准（`allowed-once`）后主 Agent 再次 `team_handoff`，让同一角色重试精确命令；批准只生效一次；用户拒绝（`rejected`）工作流升级为 `escalated`。
+
+当前 desktop 的 `danger-full-access` 预设是 `approval: never`：要和真人审批弹窗交互请切 `Workspace write`；若希望保持 `never` 又不切预设，选 `hitl: auto`（`never` 自动放行）或 `hitl: off`（信任放行）。修改 `hitl` 需修改 `cordis.patch.yml` 后重新加载 bundle；插件不会绕过终审 pass 门槛。
 
 主 Agent 流程：
 
@@ -154,7 +196,7 @@ pnpm run typecheck
 pnpm test
 ```
 
-本次结果：**41 / 41 测试通过**；build / typecheck 通过。
+本次结果：**53 / 53 测试通过**；build / typecheck 通过。
 
 隔离 base-only profile 的 `verify-phase3.mjs`（已有 `test/results/phase3-live-verification.json`）结果：
 
@@ -167,7 +209,7 @@ pnpm test
 
 完整结果：[test/results/phase3-live-verification.json](<C:/Users/Administrator/Documents/deepseek-harness/default-workspace/dsh-plugin-team-workflow/test/results/phase3-live-verification.json>)。
 
-**阶段 4 分发等价验证**：`pnpm pack` 生成的 `dist/dsh-plugin-team-workflow-0.4.0.tgz` 经 `tar -tzf` 检查包含 `lib/`、`src/`、`cordis.patch.yml`、`locale/`、`icon.svg`、README、测试和 scripts，**不含 `node_modules`、`.dsh/` 状态或本机绝对路径**。在全新隔离 profile `team-wf-dist-verify` 中用 `"dsh-plugin-team-workflow": "file:./dsh-plugin-team-workflow-0.4.0.tgz"` 安装（pnpm 提取出的真实包副本，非 workspace link），再完整运行本 README 描述的 `verify-phase3.mjs`，全部通过；结果为 [test/results/phase4-distribution-live-verification.json](<C:/Users/Administrator/Documents/deepseek-harness/default-workspace/dsh-plugin-team-workflow/test/results/phase4-distribution-live-verification.json>)。这一结果同时验证了阶段 4 的终审 pass 门槛（`beforeFinalPass.reason=TEAM_WORKFLOW_PASS_REQUIRED`、fake shell 执行 0 次）。
+**分发等价验证**：`pnpm pack` 生成的 `dist/dsh-plugin-team-workflow-0.6.1.tgz` 经 `tar -tzf` 检查包含 `lib/`、`src/`、`client.js`、`cordis.patch.yml`、`locale/`、`icon.svg`、README、测试和 scripts，**不含 `node_modules`、`.dsh/` 状态或本机绝对路径**。在全新隔离 profile 中用 `"dsh-plugin-team-workflow": "file:./dsh-plugin-team-workflow-0.6.1.tgz"` 安装（pnpm 提取出的真实包副本，非 workspace link），再完整运行本 README 描述的 `verify-phase3.mjs`，全部通过；结果为 [test/results/phase6_1-distribution-live-verification.json](<C:/Users/Administrator/Documents/deepseek-harness/default-workspace/dsh-plugin-team-workflow/test/results/phase6_1-distribution-live-verification.json>)。`verify-phase3.mjs` 的慢路径会先放一个陈旧的根 `TASK.md` 哨兵，确认它被 baseline 判定忽略，再写新 TASK；同时继续验证终审 pass 门槛（`beforeFinalPass.reason=TEAM_WORKFLOW_PASS_REQUIRED`、fake shell 执行 0 次）。
 
 CUA 截图级视觉检查仍因应用授权超时未做；界面可见性由运行中的 `plugin_manager` active 行、当前主会话收到的新工具 schema / 阶段 3 协议、实际工具调用和上述运行时证据证明。
 
@@ -197,5 +239,7 @@ CUA 截图级视觉检查仍因应用授权超时未做；界面可见性由运�
 - **真歧义 ask 仍是工具节点**：主 Agent 必须按协议调用 `team_ask_user`；分类语义是否“真歧义”不能由插件自动证明。若调用，它是真实阻塞 userQuestions.ask。
 - **Guardian 是持久 Session 复用，不是常驻热进程**：DSH 本地 child 空闲后释放 live handle；`send_message` 冷恢复同一 Session id，不重新 spawn。
 - **当前记忆的 compaction 是项目文件条目级**：每层 64 条、单条 2400 字符、去重和淘汰最旧；不是 DSH 对话 context compaction 的替代品。工作流快照只保留最近一个，新会话可读到它但不能自动继续旧 gate 轮次（需新 team_begin）。
-- **硬 gate 未阻止直接绕过调用四个命名委派工具**：循环/交接 gate 仍是软协议 + `team_handoff`/自动事件统计；只有 shell 对外发布/危险操作是 pre-execute 硬拦截。
+- **命名委派已加硬 gate，但 `send_message` 的直接调用尚未逐条校验 handoff prompt**：`architect/guardian/coder/ops` 会强制匹配唯一、未消费的 handoff；`send_message` 仍依赖协议与 child 记录。后续可把同一摘要校验扩展到 `send_message`。
+- **并发跨进程锁尚未实现**：`memory.json`/`approvals.json` 的读改写都在同一 Node 同步调用内完成，但多个独立 DSH 进程同时写同一 workspace 时仍可能互相覆盖；后续可接 DSH 原子锁并加 schema migration。
+- **记忆切片尚无按相关性的总 token 预算**：仍受每层 64 条 × 2400 字符上限约束；条目很多时 Architect 切片会变大，后续可加检索/摘要和每切片预算。
 - **命名和路由依赖标准主预设**：复用 Guardian 需要主预设自带 `send_message`；默认模型目录只有 `deepseek-flash` / `deepseek-v4-pro`。

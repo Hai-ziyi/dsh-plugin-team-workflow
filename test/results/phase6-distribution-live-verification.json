@@ -1,0 +1,92 @@
+{
+  "ok": true,
+  "phase": 3,
+  "profile": "team-wf-p5-verify",
+  "checks": {
+    "bootstrap": {
+      "projectEntries": 5,
+      "consensusEntries": 9,
+      "taskVersion": "sha256:04da19113e83",
+      "todos": []
+    },
+    "triggers": {
+      "planPassed": true,
+      "finalReviewPassed": true,
+      "releaseCompleted": true,
+      "memoryFile": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\team-workflow-phase3-live-x860jg\\.dsh\\team-workflow\\memory.json",
+      "stats": {
+        "writes": 17,
+        "deduped": 0,
+        "pruned": 0,
+        "lastCompactedAt": "2026-12-27T05:25:59.164Z",
+        "maxEntriesPerLayer": 64,
+        "maxEntryChars": 2400
+      },
+      "workflowSnapshot": {
+        "status": "completed",
+        "phase": "done",
+        "taskVersion": "sha256:24343220aa57",
+        "reviewCount": 2
+      }
+    },
+    "newSessionRecovery": {
+      "sectionExists": true,
+      "characters": 1375,
+      "hasProjectMemory": true,
+      "hasWorkflowState": true,
+      "taskVersion": "sha256:24343220aa57",
+      "priorTitle": "阶段 3 记忆工作流"
+    }
+  },
+  "roleSlices": {
+    "architect": {
+      "order": 50,
+      "hasProject": true,
+      "hasConsensus": true
+    },
+    "guardian": {
+      "order": 50,
+      "hasReview": true,
+      "hasPreviousVerdict": true
+    },
+    "coder": {
+      "order": 50,
+      "hasImplementation": true,
+      "hasTaskState": true
+    },
+    "ops": {
+      "order": 50,
+      "hasRelease": true,
+      "hasTokens": true
+    }
+  },
+  "hitl": {
+    "beforeFinalPass": {
+      "denied": true,
+      "fakeShellExecutions": 0,
+      "reason": "TEAM_WORKFLOW_PASS_REQUIRED"
+    },
+    "beforeApproval": {
+      "exit": true,
+      "fakeShellExecutions": 0,
+      "pendingApprovalId": "approval-47db61d4-8697-4c23-8345-0f46c6136f06"
+    },
+    "allowedOnce": {
+      "approvalResult": "allowed-once",
+      "requestCount": 1,
+      "executions": 1,
+      "consumed": true
+    },
+    "rejected": {
+      "approvalResult": "rejected",
+      "escalated": true,
+      "executionAfterReject": 1,
+      "reason": "approval_rejected"
+    },
+    "askUser": {
+      "requests": 1,
+      "answer": "方案 A",
+      "recorded": true
+    }
+  }
+}

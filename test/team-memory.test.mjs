@@ -10,6 +10,7 @@ import {
   buildMemorySliceText,
   loadTeamMemory,
   readTeamMemory,
+  redactSecrets,
   recordUserDecision,
   teamMemoryPath,
 } from '../lib/team-memory.js'
@@ -233,6 +234,86 @@ test('every Guardian round appends immutable TASK.md and review history files wi
     assert.equal(secondReview.verdict, 'fail')
     assert.equal(secondReview.phase, 'implementation')
     assert.equal(secondReview.issues[0].comment, 'missing test')
+  } finally {
+    rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+test('fast path completion records fast-fix-completed, never release-completed, and uses the fast brief version', () => {
+  const workspace = makeWorkspace()
+  try {
+    let state = createWorkflowState({
+      workflowId: 'tw-fast-memory-test',
+      mainSessionId: 'main-fast',
+      workspace,
+      title: '快路径自测',
+      request: '只创建一个本地冒烟文件。',
+      background: '确认的本地小修复。',
+      changeType: 'small-bug',
+      confirmedSmallBug: true,
+      localOnly: true,
+      now: NOW,
+    })
+    assert.equal(state.mode, 'fast')
+    bootstrapTeamMemory(workspace, state, NOW)
+    saveWorkflowState(state)
+    state = recordRoleCompletion(state, 'coder', 'completed', 'smoke file created', LATER)
+    assert.equal(state.status, 'completed')
+    saveWorkflowState(state)
+    const memory = loadTeamMemory(workspace)
+    const project = memory.project.map(entry => ({ text: entry.text, source: entry.source }))
+    assert.ok(project.some(entry => entry.source === 'trigger:fast-fix-completed'))
+    assert.ok(project.some(entry => entry.text.includes('快路径完成')))
+    assert.equal(project.some(entry => entry.source === 'trigger:release-completed'), false)
+    assert.equal(project.some(entry => entry.text.includes('发布流程完成')), false)
+    assert.equal(memory.workflow.mode, 'fast')
+    assert.equal(memory.workflow.baselineTaskVersion, null)
+    assert.equal(memory.workflow.taskVersion.startsWith('sha256:'), true)
+    const firstVersion = memory.workflow.taskVersion
+    saveWorkflowState({ ...state, updatedAt: LATER })
+    assert.equal(loadTeamMemory(workspace).workflow.taskVersion, firstVersion)
+  } finally {
+    rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+test('tech stack detection also summarizes immediate subprojects with manifests', () => {
+  const workspace = mkdtempSync(join(tmpdir(), 'team-workflow-memory-test-'))
+  try {
+    writeFileSync(join(workspace, 'README.md'), '# root', 'utf8')
+    mkdirSync(join(workspace, 'plugin-sub'), { recursive: true })
+    writeFileSync(join(workspace, 'plugin-sub', 'package.json'), JSON.stringify({
+      name: 'plugin-sub',
+      devDependencies: { typescript: '^5.0.0' },
+    }), 'utf8')
+    writeFileSync(join(workspace, 'plugin-sub', 'tsconfig.json'), '{}', 'utf8')
+    writeFileSync(join(workspace, 'plugin-sub', 'pnpm-lock.yaml'), '', 'utf8')
+    const state = makeState(workspace)
+    bootstrapTeamMemory(workspace, state, NOW)
+    const memory = loadTeamMemory(workspace)
+    const stack = memory.project.find(entry => entry.text.startsWith('技术栈：'))?.text ?? ''
+    assert.match(stack, /plugin-sub: Node\.js/)
+    assert.match(stack, /TypeScript/)
+    assert.match(stack, /pnpm/)
+  } finally {
+    rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+test('common credential shapes are redacted before memory persistence', () => {
+  const workspace = makeWorkspace()
+  try {
+    addTeamMemory(workspace, 'project', {
+      text: 'github ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890 and api sk-1234567890abcdefghij and password=supersecretvalue',
+      source: 'test',
+    }, NOW)
+    const memory = loadTeamMemory(workspace)
+    const text = memory.project.map(entry => entry.text).join('\n')
+    assert.equal(text.includes('ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890'), false)
+    assert.equal(text.includes('sk-1234567890abcdefghij'), false)
+    assert.equal(text.includes('supersecretvalue'), false)
+    assert.match(text, /\[REDACTED/)
+    assert.equal(redactSecrets('Authorization: Bearer abcdefghijklmnopqrstuvwxyz012345').includes('abcdefghijklmnopqrstuvwxyz012345'), false)
   } finally {
     rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }

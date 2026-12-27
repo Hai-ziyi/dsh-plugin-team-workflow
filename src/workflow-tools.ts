@@ -8,9 +8,11 @@
  * system-prompt protocol.
  */
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+
+import z from '@deepseek-ai/schemastery'
 
 import {
   CHANGE_TYPES,
@@ -19,6 +21,7 @@ import {
   actionTargetName,
   assertHandoffAllowed,
   buildDelegationAction,
+  buildFastTaskBrief,
   composeHandoffPrompt,
   createWorkflowState,
   decideTriage,
@@ -42,6 +45,7 @@ import {
   addTeamMemory,
   bootstrapTeamMemory,
   buildMemorySliceText,
+  loadTeamMemory,
   readTeamMemory,
   recordUserDecision,
   type ConsensusCategory,
@@ -68,8 +72,42 @@ export const PROTOCOL_ORDER = 2900
 export const MEMORY_SECTION_NAME = 'team-workflow:memory-slice'
 export const MEMORY_SLICE_ORDER = 50
 
+export const HITL_MODES = ['on', 'off', 'auto'] as const
+export type HitlMode = typeof HITL_MODES[number]
+export interface TeamWorkflowToolsConfig {
+  readonly hitl?: HitlMode | { get(): HitlMode }
+}
+
+/**
+ * Schemastery Config schema. `.volatile()` is what makes `hitl` editable live
+ * through the Host settings form (`team-workflow-tools` namespace) and visible
+ * in the Plugins row configuration UI; Cordis validates the raw row config
+ * against this schema before `apply` runs.
+ */
+export const Config = z.object({
+  hitl: z.union(['on', 'off', 'auto'] as const)
+    .default('on')
+    .description('HITL approval strength: on = always block and ask; off = trust and pass; auto = pass when approval policy is never, ask when ask.')
+    .volatile(),
+})
+
+function normalizeHitlMode(config: TeamWorkflowToolsConfig | undefined): HitlMode {
+  if (config === undefined || config === null) return 'on'
+  const configured = config.hitl
+  const raw = configured !== null && typeof configured === 'object' && typeof configured.get === 'function' ? configured.get() : configured
+  const hitl = raw ?? 'on'
+  if (typeof hitl !== 'string' || !(HITL_MODES as readonly string[]).includes(hitl)) {
+    throw new TypeError('team-workflow-tools: hitl must be one of "on", "off", "auto"')
+  }
+  return hitl as HitlMode
+}
+
 const ROLE_SET: ReadonlySet<string> = new Set(TEAM_ROLE_IDS)
 const ESCALATION_REASONS = ['cannot_fix', 'needs_user', 'other'] as const
+
+function sha256Text(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex')
+}
 
 interface ToolExec {
   readonly signal: AbortSignal
@@ -99,7 +137,11 @@ interface TeamHostContext {
   readonly systemPrompt: {
     section(section: { readonly name: string; readonly order: number; readonly text: string | ((context?: any) => string) }): () => void
   }
-  readonly approval: { request(request: any): Promise<'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'> }
+  readonly approval: {
+    request(request: any): Promise<'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'>
+    overrideOf?(session: any): 'ask' | 'never' | undefined
+    readonly config?: { readonly policy?: 'ask' | 'never' }
+  }
   readonly userQuestions: { ask(request: any): Promise<{ readonly answers: ReadonlyArray<{ readonly id: string; readonly selected: readonly string[]; readonly custom?: string }> }> }
   on(event: string, listener: (...args: any[]) => any): unknown
   effect(callback: () => (() => void) | void): unknown
@@ -297,7 +339,7 @@ function tool(name: string, description: string, parameters: Record<string, unkn
   }
 }
 
-function buildGateTools(ctx: TeamHostContext): ToolDefinition[] {
+function buildGateTools(ctx: TeamHostContext, getHitl: () => HitlMode): ToolDefinition[] {
   const begin = tool(
     'team_begin',
     'Start (or restart) a team-workflow gate for the current user task. Classifies a confirmed, local-only small bug as fast path (Coder only) and all new, uncertain or external-impact work as slow path (Architect → Guardian → Coder → Guardian → Ops). State is persisted under the workspace .dsh/team-workflow directory.',
@@ -414,7 +456,8 @@ function buildGateTools(ctx: TeamHostContext): ToolDefinition[] {
       }
       const taskDelta = optionalString(raw, 'task_delta', 'team_handoff')
       const extraBackground = optionalString(raw, 'background', 'team_handoff')
-      const waitingApprovals = pendingApprovalActions(state.workspace, agent.id)
+      const bypassApproval = hitlGateBypassed(getHitl(), ctx, agent)
+      const waitingApprovals = bypassApproval ? [] : pendingApprovalActions(state.workspace, agent.id)
       if (waitingApprovals.length > 0) {
         throw new TeamWorkflowError(
           `HITL_APPROVAL_REQUIRED: pending approval ${waitingApprovals[0]!.id} (${waitingApprovals[0]!.label}). Call team_request_approval first; the blocked command has not executed.`,
@@ -435,12 +478,30 @@ function buildGateTools(ctx: TeamHostContext): ToolDefinition[] {
 
       const taskFile = join(state.workspace, 'TASK.md')
       let taskMd: string | null = null
+      let taskVersion: string | null = null
       if (existsSync(taskFile)) {
         const content = readFileSync(taskFile, 'utf8')
         taskMd = content.trim() === '' ? null : content
+        taskVersion = taskMd === null ? null : `sha256:${sha256Text(taskMd).slice(0, 12)}`
+      }
+      if (state.mode === 'fast') {
+        // A fast-path fix is not allowed to inherit a stale TASK.md from a
+        // previous task. Its explicit spec is the small brief built from the
+        // current workflow request.
+        taskMd = buildFastTaskBrief(state)
+        taskVersion = `sha256:${sha256Text(taskMd).slice(0, 12)}`
+      } else {
+        const memory = loadTeamMemory(state.workspace, state.updatedAt)
+        const baseline = memory.workflow?.workflowId === state.workflowId ? memory.workflow.baselineTaskVersion ?? null : null
+        if (baseline !== null && taskVersion === baseline && state.reviews.length === 0) {
+          // The root TASK.md is byte-identical to the file present before this
+          // workflow began, so it belongs to a previous task. The first
+          // Architect must replace it before anyone downstream receives it.
+          taskMd = null
+        }
       }
       if (role !== 'architect' && taskMd === null) {
-        throw new TeamWorkflowError(`team_handoff: TASK.md is missing or empty at ${taskFile}; the Architect must create it before this role can be handed off.`, 'MISSING_TASK_MD')
+        throw new TeamWorkflowError(`team_handoff: TASK.md is missing, empty or still identical to the previous workflow baseline at ${taskFile}; the Architect must create a fresh TASK.md for this workflow before this role can be handed off.`, 'MISSING_TASK_MD')
       }
       const prompt = composeHandoffPrompt(state, role, {
         taskMd,
@@ -457,6 +518,7 @@ function buildGateTools(ctx: TeamHostContext): ToolDefinition[] {
         taskMode,
         actionTool: action.tool,
         targetName: actionTargetName(action),
+        promptHash: sha256Text(prompt).slice(0, 32),
         createdAt: now,
       }
       const next: WorkflowState = {
@@ -967,9 +1029,106 @@ function hasFinalGuardianPass(state: WorkflowState): boolean {
   return state.lastReview?.verdict === 'pass' && state.lastReview.phase === 'implementation'
 }
 
-/** Hard pre-execute gate for external-publish and dangerous shell actions. */
-async function handlePreToolExecute(ctx: TeamHostContext, exec: any, next: () => Promise<any>): Promise<any> {
+/**
+ * Read the root session's effective approval policy without changing it.
+ *
+ * DSH 0.3.0-rc.5's ApprovalService exposes `overrideOf(session)` (the session
+ * override, or undefined) and its public `config.policy` (the deployment
+ * default). Its effective policy is `overrideOf(session) ?? config.policy ??
+ * 'ask'`; `effectivePolicy` itself is private, so we reproduce that read.
+ * Returns undefined only when a future/foreign service exposes neither read,
+ * in which case hitl=auto deliberately falls back to the normal approval flow
+ * (fail-closed) rather than guessing.
+ */
+function readEffectiveApprovalPolicy(ctx: TeamHostContext, agent: any): 'ask' | 'never' | undefined {
   try {
+    const approval = ctx.approval as any
+    if (typeof approval?.overrideOf === 'function') {
+      const override = approval.overrideOf(agent?.session)
+      if (override === 'ask' || override === 'never') return override
+    }
+    if (approval?.config?.policy === 'ask' || approval?.config?.policy === 'never') return approval.config.policy
+  } catch {
+    // Unknown/unreadable policy is handled as undefined by the caller.
+  }
+  return undefined
+}
+
+/** off always bypasses approval; auto bypasses only when the effective policy is never. */
+function hitlGateBypassed(hitl: HitlMode, ctx: TeamHostContext, agent: any): boolean {
+  if (hitl === 'off') return true
+  if (hitl === 'auto') return readEffectiveApprovalPolicy(ctx, agent) === 'never'
+  return false
+}
+
+/**
+ * Hard gate for the four host-level delegation tools. The main Agent cannot
+ * bypass team_handoff by calling architect/guardian/coder/ops directly:
+ * the tool must match the latest unconsumed handoff for the current phase and
+ * round, including its exact target name and prompt.
+ */
+async function checkRoleDelegationGate(ctx: TeamHostContext, hitl: HitlMode, exec: any): Promise<any | null> {
+  const role = String(exec.name)
+  const agent = exec.agent
+  const deny = (code: string, reason: string) => ({
+    kind: 'deny',
+    reason: `${code}: ${reason}`,
+    info: { name: 'TeamWorkflowHandoffGate', code },
+  })
+  if (agent === undefined) return deny('TEAM_WORKFLOW_HANDOFF_REQUIRED', '委派调用缺少 Agent 上下文，已拒绝。')
+  const root = rootMainOf(ctx, agent)
+  if (root === undefined) return deny('TEAM_WORKFLOW_HANDOFF_REQUIRED', '无法定位主 Agent，已拒绝委派。')
+  const workspace = workspaceOf(root)
+  const state = loadWorkflowState(workspace, root.id)
+  if (state === undefined) {
+    return deny('TEAM_WORKFLOW_HANDOFF_REQUIRED', `当前没有团队工作流状态；禁止直接调用 ${role} 工具。先 team_begin，再调用 team_handoff 并原样使用返回的 action。`)
+  }
+  if (state.status !== 'active') {
+    return deny('TEAM_WORKFLOW_GATE_CLOSED', `工作流状态为 ${state.status}，不再接受新的委派（${role} 未启动）。`)
+  }
+  const pending = hitlGateBypassed(hitl, ctx, root) ? [] : pendingApprovalActions(workspace, root.id)
+  if (pending.length > 0) {
+    return deny('TEAM_HITL_APPROVAL_REQUIRED', `存在未决审批 ${pending[0]!.id}；先由主 Agent 调用 team_request_approval，期间禁止新的委派。`)
+  }
+  if (state.nextRole !== role) {
+    return deny('TEAM_WORKFLOW_ROLE_NOT_ALLOWED', `当前 gate 只允许 ${state.nextRole ?? '无'}，拒绝直接调用 ${role}。请按 team_status/team_handoff 流程。`)
+  }
+  const index = state.handoffs.length - 1
+  const handoff = index >= 0 ? state.handoffs[index]! : undefined
+  if (handoff === undefined || handoff.role !== role || handoff.phase !== state.phase || handoff.round !== state.round) {
+    return deny('TEAM_WORKFLOW_HANDOFF_REQUIRED', `禁止直接调用 ${role}：没有与当前 phase/round 匹配的 handoff。先调用 team_handoff 并原样执行 action。`)
+  }
+  if (handoff.consumedAt !== undefined) {
+    return deny('TEAM_WORKFLOW_HANDOFF_CONSUMED', `该 handoff 已执行过一次（${handoff.consumedAt}），不能重复调用 ${role}；需要再次委派请重新 team_handoff。`)
+  }
+  if (handoff.actionTool !== role) {
+    return deny('TEAM_WORKFLOW_HANDOFF_MISMATCH', `本步 handoff 要求使用 ${handoff.actionTool}，不是重新启动 ${role}。`)
+  }
+  const args = exec.arguments !== null && typeof exec.arguments === 'object' ? exec.arguments as Record<string, unknown> : {}
+  if (args.name !== handoff.targetName) {
+    return deny('TEAM_WORKFLOW_HANDOFF_MISMATCH', `委派 name 必须与 handoff 完全一致（期望 ${handoff.targetName}，实际 ${String(args.name)}）。`)
+  }
+  if (typeof args.prompt !== 'string' || (handoff.promptHash !== undefined && sha256Text(args.prompt).slice(0, 32) !== handoff.promptHash)) {
+    return deny('TEAM_WORKFLOW_HANDOFF_MISMATCH', '委派 prompt 必须与最近一次 team_handoff 返回的 action 完全一致，不能用自定义 prompt 绕过交接。')
+  }
+  const now = new Date().toISOString()
+  saveWorkflowState({
+    ...state,
+    handoffs: state.handoffs.map((item, itemIndex) => itemIndex === index ? { ...item, consumedAt: now } : item),
+    updatedAt: now,
+  })
+  return null
+}
+
+/** Hard pre-execute gate for external-publish and dangerous shell actions. */
+async function handlePreToolExecute(ctx: TeamHostContext, getHitl: () => HitlMode, exec: any, next: () => Promise<any>): Promise<any> {
+  try {
+    const hitl = getHitl()
+    if (typeof exec.name === 'string' && ROLE_SET.has(exec.name)) {
+      const decision = await checkRoleDelegationGate(ctx, hitl, exec)
+      if (decision !== null) return decision
+      return await next()
+    }
     const command = shellCommandOf(exec)
     if (command === undefined) return await next()
     const classification = classifyShellCommand(String(exec.name), command)
@@ -1004,6 +1163,12 @@ async function handlePreToolExecute(ctx: TeamHostContext, exec: any, next: () =>
       }
     }
     if (classification === undefined) return await next()
+    // HITL strength only controls the approval step. Final Guardian pass checks
+    // above are review discipline and remain active in all three modes.
+    if (hitlGateBypassed(hitl, ctx, root)) {
+      traceApproval(ctx, `hitl=${hitl}${hitl === 'auto' ? ' policy=never' : ''} bypassed approval for ${role} ${exec.name}: ${classification.label}`)
+      return await next()
+    }
     const granted = consumeApprovalGrant(workspace, {
       mainSessionId: root.id,
       role,
@@ -1066,14 +1231,17 @@ function traceApproval(ctx: TeamHostContext, text: string): void {
 }
 
 /** Register the gate tools, protocol section hook and subagent lifecycle hooks. */
-export function apply(ctx: TeamHostContext): void {
-  for (const gateTool of buildGateTools(ctx)) {
+export function apply(ctx: TeamHostContext, config: TeamWorkflowToolsConfig = {}): void {
+  // Read on every call: a `.volatile()` schemastery field resolves to a live
+  // reference whose value changes when the Plugins settings form saves.
+  const getHitl = (): HitlMode => normalizeHitlMode(config)
+  for (const gateTool of buildGateTools(ctx, getHitl)) {
     ctx.effect(() => ctx.tools.register(gateTool))
   }
   ctx.on('agent/created', (payload: any) => { handleAgentCreated(ctx, payload) })
   ctx.on('subagent/start', (info: any) => { handleSubagentStart(ctx, info) })
   ctx.on('subagent/end', (info: any) => { handleSubagentEnd(ctx, info) })
-  ctx.on('tools/pre-execute', (exec: any, next: () => Promise<any>) => handlePreToolExecute(ctx, exec, next))
+  ctx.on('tools/pre-execute', (exec: any, next: () => Promise<any>) => handlePreToolExecute(ctx, getHitl, exec, next))
   // After a live plugin reload, existing Agents must receive the same
   // protocol/tool isolation as Agents created after the reload.
   for (const agent of ctx.agents.list()) handleAgentCreated(ctx, { agent, source: 'reload' })

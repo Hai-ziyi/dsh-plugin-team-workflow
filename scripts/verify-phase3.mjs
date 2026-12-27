@@ -105,7 +105,7 @@ try {
   const workspace = fixture
   mkdirSync(join(workspace, 'src'), { recursive: true })
   writeFileSync(join(workspace, 'package.json'), JSON.stringify({ name: 'phase3-fixture', devDependencies: { typescript: '^5.0.0' } }, null, 2))
-  writeFileSync(join(workspace, 'TASK.md'), TASK_MD, 'utf8')
+  writeFileSync(join(workspace, 'TASK.md'), '# STALE_TASK_SENTINEL\nprevious workflow task\n', 'utf8')
 
   ctx.on('subagent/start', info => {
     const snapshot = { id: info.id, parentSessionId: info.parentSessionId, role: undefined, model: undefined, assembly: undefined }
@@ -203,6 +203,7 @@ try {
     background: '项目背景：使用 TypeScript 的 DSH 插件。',
   }, main1)
   assert.equal(begin1.mode, 'slow')
+  writeFileSync(join(workspace, 'TASK.md'), TASK_MD, 'utf8')
   for (const entry of [
     { layer: 'project', text: SENTINELS.project },
     { layer: 'consensus', text: SENTINELS.review, category: 'review' },
@@ -363,6 +364,7 @@ try {
   // Reach a real final Guardian pass through the gate before testing approval.
   const passArchHandoff = await call('team_handoff', {}, main2)
   const passArch = await spawnAction(main2, passArchHandoff.action, 'pass-gate architect')
+  writeFileSync(join(workspace, 'TASK.md'), `${TASK_MD}\n\n<!-- pass-gate run -->\n`, 'utf8')
   emitCompleted(main2, passArch.started.id, 'Architect TASK.md ready')
   await waitStatus(main2, s => s.nextRole === 'guardian', 'pass-gate Guardian')
   await call('team_record_review', PASS, main2)

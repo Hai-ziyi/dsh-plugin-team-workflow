@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { MEMORY_SECTION_NAME, PROTOCOL_SECTION_NAME, apply } from '../lib/workflow-tools.js'
+import { Config as ToolsConfig, MEMORY_SECTION_NAME, PROTOCOL_SECTION_NAME, apply } from '../lib/workflow-tools.js'
 
 const TASK_MD = [
   '# TASK.md — 示例任务',
@@ -28,7 +28,7 @@ const FAIL_REVIEW = {
 }
 const PASS_REVIEW = { verdict: 'pass', issues: [], summary: '通过验收标准。' }
 
-function createHarness(workspace) {
+function createHarness(workspace, options = {}) {
   const tools = new Map()
   const listeners = new Map()
   const roleByCtx = new WeakMap()
@@ -40,6 +40,7 @@ function createHarness(workspace) {
   const questionRequests = []
   const userAnswers = []
   const childSections = new Map()
+  const approvalPolicy = { value: options.approvalPolicy }
   const mainCtx = {
     systemPrompt: {
       section(section) {
@@ -83,6 +84,9 @@ function createHarness(workspace) {
         approvalRequests.push(request)
         return approvalOutcomes.shift() ?? 'unavailable'
       },
+      overrideOf(_session) {
+        return approvalPolicy.value
+      },
     },
     userQuestions: {
       async ask(request) {
@@ -104,7 +108,7 @@ function createHarness(workspace) {
     },
     logger: { warn() {} },
   }
-  apply(ctx)
+  apply(ctx, options.config ?? {})
 
   const emit = (event, payload) => {
     for (const listener of listeners.get(event) ?? []) listener(payload)
@@ -137,7 +141,22 @@ function createHarness(workspace) {
     agents.set(id, child)
     return child
   }
-  return { ctx, tools, listeners, sections, main, emit, call, addChild, approvalRequests, approvalOutcomes, questionRequests, userAnswers, childSections }
+  return { ctx, tools, listeners, sections, main, emit, call, addChild, approvalRequests, approvalOutcomes, questionRequests, userAnswers, childSections, setApprovalPolicy(next) { approvalPolicy.value = next } }
+}
+
+async function reachReleaseGate(h, workspace, prefix) {
+  writeFileSync(join(workspace, 'TASK.md'), TASK_MD, 'utf8')
+  const arch = h.addChild(`${prefix}-arch`, 'architect', 'team-architect')
+  h.emit('subagent/start', { parentSessionId: h.main.id, id: arch.id })
+  h.emit('subagent/end', { parentSessionId: h.main.id, id: arch.id, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: 'plan ready' }] })
+  const plan = await h.call('team_record_review', PASS_REVIEW)
+  assert.equal(plan.nextRole, 'coder')
+  const coder = h.addChild(`${prefix}-coder`, 'coder', 'team-coder')
+  h.emit('subagent/start', { parentSessionId: h.main.id, id: coder.id })
+  h.emit('subagent/end', { parentSessionId: h.main.id, id: coder.id, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: 'implemented' }] })
+  const release = await h.call('team_record_review', PASS_REVIEW)
+  assert.equal(release.phase, 'release')
+  return release
 }
 
 test('gate tools expose the full slow handoff loop, automatic Guardian verdict capture and capped rounds', async () => {
@@ -542,6 +561,350 @@ test('team_ask_user uses the real userQuestions seam and automatically records a
     assert.equal(read.project.length, 1)
     assert.equal(read.project[0].seenCount, 2)
     await assert.rejects(h.call('team_add_memory', { layer: 'consensus', text: 'x', category: 'not-a-category' }), /category/)
+  } finally {
+    rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+test('fast-path handoff uses its own brief instead of a stale root TASK.md from another task', async () => {
+  const workspace = mkdtempSync(join(tmpdir(), 'team-workflow-tools-test-'))
+  try {
+    writeFileSync(join(workspace, 'TASK.md'), '# STALE_ROOT_TASK_SENTINEL\n旧项目的 TASK.md\n', 'utf8')
+    const h = createHarness(workspace)
+    const begun = await h.call('team_begin', {
+      title: '快路径简报测试',
+      request: '创建 SMOKE_FILE_SENTINEL 文件。',
+      change_type: 'small-bug',
+      confirmed_small_bug: true,
+      local_only: true,
+      background: '确认的本地小修复。',
+    })
+    assert.equal(begun.mode, 'fast')
+    const handoff = await h.call('team_handoff', {})
+    assert.equal(handoff.role, 'coder')
+    assert.match(handoff.action.arguments.prompt, /快路径任务简报/)
+    assert.match(handoff.action.arguments.prompt, /创建 SMOKE_FILE_SENTINEL 文件/)
+    assert.doesNotMatch(handoff.action.arguments.prompt, /STALE_ROOT_TASK_SENTINEL/)
+  } finally {
+    rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+test('slow-path handoff ignores a pre-existing TASK.md that belongs to another workflow until it is rewritten', async () => {
+  const workspace = mkdtempSync(join(tmpdir(), 'team-workflow-tools-test-'))
+  try {
+    writeFileSync(join(workspace, 'TASK.md'), '# OLD_TASK_SENTINEL\n旧项目的 TASK.md\n', 'utf8')
+    const h = createHarness(workspace)
+    await h.call('team_begin', {
+      title: '新任务',
+      request: '新的功能需求。',
+      change_type: 'new-feature',
+      background: '新项目背景。',
+    })
+    const first = await h.call('team_handoff', {})
+    assert.equal(first.role, 'architect')
+    assert.match(first.action.arguments.prompt, /TASK\.md 尚不存在/)
+    assert.doesNotMatch(first.action.arguments.prompt, /OLD_TASK_SENTINEL/)
+
+    writeFileSync(join(workspace, 'TASK.md'), '# NEW_TASK_SENTINEL\n## 1. 需求概述\n新任务。\n', 'utf8')
+    const second = await h.call('team_handoff', {})
+    assert.equal(second.role, 'architect')
+    assert.match(second.action.arguments.prompt, /NEW_TASK_SENTINEL/)
+    assert.doesNotMatch(second.action.arguments.prompt, /OLD_TASK_SENTINEL/)
+  } finally {
+    rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+test('named role delegation is hard-gated on an exact, unconsumed team_handoff action', async () => {
+  const workspace = mkdtempSync(join(tmpdir(), 'team-workflow-tools-test-'))
+  try {
+    const h = createHarness(workspace)
+    await h.call('team_begin', {
+      title: '委派硬 gate 测试',
+      request: '验证不能绕过 handoff。',
+      change_type: 'new-feature',
+    })
+    const preExecute = h.listeners.get('tools/pre-execute')[0]
+    let nextCalls = 0
+    const direct = await preExecute({
+      name: 'architect',
+      arguments: { name: 'team-architect', prompt: '自定义绕过 prompt' },
+      agent: h.main,
+      callId: 'direct-arch',
+      signal: AbortSignal.timeout(10_000),
+    }, async () => { nextCalls++; return { kind: 'allow' } })
+    assert.equal(direct.kind, 'deny')
+    assert.match(direct.reason, /TEAM_WORKFLOW_HANDOFF_REQUIRED/)
+    assert.equal(nextCalls, 0)
+
+    const handoff = await h.call('team_handoff', {})
+    const tampered = await preExecute({
+      name: 'architect',
+      arguments: { ...handoff.action.arguments, prompt: `${handoff.action.arguments.prompt}\nTAMPERED` },
+      agent: h.main,
+      callId: 'tampered-arch',
+      signal: AbortSignal.timeout(10_000),
+    }, async () => { nextCalls++; return { kind: 'allow' } })
+    assert.equal(tampered.kind, 'deny')
+    assert.match(tampered.reason, /TEAM_WORKFLOW_HANDOFF_MISMATCH/)
+    assert.equal(nextCalls, 0)
+
+    const allowed = await preExecute({
+      name: 'architect',
+      arguments: handoff.action.arguments,
+      agent: h.main,
+      callId: 'allowed-arch',
+      signal: AbortSignal.timeout(10_000),
+    }, async () => { nextCalls++; return { kind: 'allow' } })
+    assert.equal(allowed.kind, 'allow')
+    assert.equal(nextCalls, 1)
+
+    const duplicate = await preExecute({
+      name: 'architect',
+      arguments: handoff.action.arguments,
+      agent: h.main,
+      callId: 'duplicate-arch',
+      signal: AbortSignal.timeout(10_000),
+    }, async () => { nextCalls++; return { kind: 'allow' } })
+    assert.equal(duplicate.kind, 'deny')
+    assert.match(duplicate.reason, /TEAM_WORKFLOW_HANDOFF_CONSUMED/)
+    assert.equal(nextCalls, 1)
+
+    const wrongRole = await preExecute({
+      name: 'coder',
+      arguments: { name: 'team-coder', prompt: '直接调用 coder' },
+      agent: h.main,
+      callId: 'wrong-role',
+      signal: AbortSignal.timeout(10_000),
+    }, async () => { nextCalls++; return { kind: 'allow' } })
+    assert.equal(wrongRole.kind, 'deny')
+    assert.match(wrongRole.reason, /TEAM_WORKFLOW_ROLE_NOT_ALLOWED/)
+    assert.equal(nextCalls, 1)
+  } finally {
+    rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+test('team-workflow-tools Config validates hitl and defaults to on', () => {
+  const validate = ToolsConfig['~standard'].validate
+  const read = result => {
+    assert.equal(result.issues, undefined)
+    const value = result.value.hitl
+    return value !== null && typeof value === 'object' && typeof value.get === 'function' ? value.get() : value
+  }
+  assert.equal(read(validate({})), 'on')
+  assert.equal(read(validate({ hitl: 'off' })), 'off')
+  assert.equal(read(validate({ hitl: 'auto' })), 'auto')
+  assert.equal(read(validate({ hitl: 'on' })), 'on')
+  assert.ok(validate({ hitl: 'bogus' }).issues)
+  assert.ok(validate('bogus').issues)
+  assert.equal(ToolsConfig.dict.hitl.meta.volatile, true)
+})
+
+test('hitl=off bypasses approval for publish and dangerous commands but keeps the final-pass gate', async () => {
+  const workspace = mkdtempSync(join(tmpdir(), 'team-workflow-tools-test-'))
+  try {
+    const h = createHarness(workspace, { config: { hitl: 'off' } })
+    await h.call('team_begin', { title: 'off 档', request: '验证信任放行。', change_type: 'new-feature' })
+    const preExecute = h.listeners.get('tools/pre-execute')[0]
+    const exec = (command, callId) => ({
+      name: 'pwsh',
+      callId,
+      arguments: { command },
+      agent: h.main,
+      signal: AbortSignal.timeout(10_000),
+    })
+    let nextCalls = 0
+    const next = async () => { nextCalls++; return { kind: 'allow' } }
+    const earlyPush = await preExecute(exec('git push origin main', 'off-early-push'), next)
+    assert.equal(earlyPush.kind, 'deny')
+    assert.match(earlyPush.reason, /TEAM_WORKFLOW_PASS_REQUIRED/)
+    const earlyCommit = await preExecute(exec('git commit -m x', 'off-early-commit'), next)
+    assert.equal(earlyCommit.kind, 'deny')
+    assert.match(earlyCommit.reason, /TEAM_WORKFLOW_PASS_REQUIRED/)
+    assert.equal(nextCalls, 0)
+    assert.equal((await h.call('team_status', {})).pendingApprovals.length, 0)
+
+    await reachReleaseGate(h, workspace, 'off')
+    for (const [command, callId] of [
+      ['git push origin main', 'off-push'],
+      ['npm publish --access public', 'off-publish'],
+      ['rm -rf build', 'off-rm'],
+      ['Remove-Item -Recurse -Force dist', 'off-remove-item'],
+    ]) {
+      const result = await preExecute(exec(command, callId), next)
+      assert.equal(result.kind, 'allow', command)
+    }
+    assert.equal(nextCalls, 4)
+    const status = await h.call('team_status', {})
+    assert.equal(status.pendingApprovals.length, 0)
+    assert.equal(status.recentApprovalActions.length, 0)
+    assert.equal(h.approvalRequests.length, 0)
+  } finally {
+    rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+test('hitl=auto with effective policy never bypasses approval but still enforces the final-pass gate', async () => {
+  const workspace = mkdtempSync(join(tmpdir(), 'team-workflow-tools-test-'))
+  try {
+    const h = createHarness(workspace, { config: { hitl: 'auto' }, approvalPolicy: 'never' })
+    await h.call('team_begin', { title: 'auto never', request: 'never 下直接放行。', change_type: 'new-feature' })
+    const preExecute = h.listeners.get('tools/pre-execute')[0]
+    const exec = (command, callId) => ({
+      name: 'pwsh',
+      callId,
+      arguments: { command },
+      agent: h.main,
+      signal: AbortSignal.timeout(10_000),
+    })
+    let nextCalls = 0
+    const next = async () => { nextCalls++; return { kind: 'allow' } }
+    const earlyPush = await preExecute(exec('git push origin main', 'auto-never-early'), next)
+    assert.equal(earlyPush.kind, 'deny')
+    assert.match(earlyPush.reason, /TEAM_WORKFLOW_PASS_REQUIRED/)
+    assert.equal(nextCalls, 0)
+    assert.equal((await h.call('team_status', {})).pendingApprovals.length, 0)
+
+    await reachReleaseGate(h, workspace, 'auto-never')
+    for (const [command, callId] of [
+      ['git push origin main', 'auto-never-push'],
+      ['npm publish --access public', 'auto-never-publish'],
+      ['rm -rf build', 'auto-never-rm'],
+    ]) {
+      const result = await preExecute(exec(command, callId), next)
+      assert.equal(result.kind, 'allow', command)
+    }
+    assert.equal(nextCalls, 3)
+    const status = await h.call('team_status', {})
+    assert.equal(status.pendingApprovals.length, 0)
+    assert.equal(h.approvalRequests.length, 0)
+  } finally {
+    rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+test('hitl=auto with effective policy ask runs approval, allows once, then escalates on rejection', async () => {
+  const workspace = mkdtempSync(join(tmpdir(), 'team-workflow-tools-test-'))
+  try {
+    const h = createHarness(workspace, { config: { hitl: 'auto' }, approvalPolicy: 'ask' })
+    await h.call('team_begin', { title: 'auto ask', request: 'ask 下走审批。', change_type: 'new-feature' })
+    const preExecute = h.listeners.get('tools/pre-execute')[0]
+    const exec = (command, callId) => ({
+      name: 'pwsh',
+      callId,
+      arguments: { command },
+      agent: h.main,
+      signal: AbortSignal.timeout(10_000),
+    })
+    let nextCalls = 0
+    const next = async () => { nextCalls++; return { kind: 'allow' } }
+    const earlyPush = await preExecute(exec('git push origin main', 'auto-ask-early'), next)
+    assert.equal(earlyPush.kind, 'deny')
+    assert.match(earlyPush.reason, /TEAM_WORKFLOW_PASS_REQUIRED/)
+    assert.equal(nextCalls, 0)
+
+    await reachReleaseGate(h, workspace, 'auto-ask')
+    const denied = await preExecute(exec('git push origin main', 'auto-ask-push'), next)
+    assert.equal(denied.kind, 'deny')
+    assert.match(denied.reason, /TEAM_HITL_APPROVAL_REQUIRED/)
+    assert.equal(nextCalls, 0)
+    let status = await h.call('team_status', {})
+    assert.equal(status.pendingApprovals.length, 1)
+    const firstApproval = status.pendingApprovals[0]
+
+    h.approvalOutcomes.push('allowed-once')
+    const granted = await h.call('team_request_approval', { approval_id: firstApproval.id })
+    assert.equal(granted.approved, true)
+    assert.equal(granted.outcome, 'allowed-once')
+    assert.equal(h.approvalRequests.length, 1)
+    const handoff = await h.call('team_handoff', {})
+    assert.match(handoff.action.arguments.prompt, /已获用户一次性批准的动作/)
+    assert.match(handoff.action.arguments.prompt, /git push origin main/)
+    const allowed = await preExecute(exec('git push origin main', 'auto-ask-push-retry'), next)
+    assert.equal(allowed.kind, 'allow')
+    assert.equal(nextCalls, 1)
+    status = await h.call('team_status', {})
+    assert.equal(status.approvedGrants.length, 0)
+    assert.equal(status.recentApprovalActions.at(-1).status, 'consumed')
+
+    const secondDenied = await preExecute(exec('npm publish --access public', 'auto-ask-publish'), next)
+    assert.equal(secondDenied.kind, 'deny')
+    assert.match(secondDenied.reason, /TEAM_HITL_APPROVAL_REQUIRED/)
+    assert.equal(nextCalls, 1)
+    status = await h.call('team_status', {})
+    assert.equal(status.pendingApprovals.length, 1)
+    const secondApproval = status.pendingApprovals[0]
+    h.approvalOutcomes.push('rejected')
+    const rejected = await h.call('team_request_approval', { approval_id: secondApproval.id })
+    assert.equal(rejected.approved, false)
+    assert.equal(rejected.status, 'escalated')
+    assert.equal(rejected.escalation.reason, 'approval_rejected')
+    assert.equal(nextCalls, 1)
+  } finally {
+    rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+test('hitl=auto without any readable policy fails closed into the normal approval gate', async () => {
+  const workspace = mkdtempSync(join(tmpdir(), 'team-workflow-tools-test-'))
+  try {
+    const h = createHarness(workspace, { config: { hitl: 'auto' } })
+    await h.call('team_begin', { title: 'auto unknown', request: '未知 policy 不得放行。', change_type: 'new-feature' })
+    const preExecute = h.listeners.get('tools/pre-execute')[0]
+    let nextCalls = 0
+    const next = async () => { nextCalls++; return { kind: 'allow' } }
+    const early = await preExecute({
+      name: 'pwsh',
+      callId: 'unknown-early',
+      arguments: { command: 'git push origin main' },
+      agent: h.main,
+      signal: AbortSignal.timeout(10_000),
+    }, next)
+    assert.equal(early.kind, 'deny')
+    assert.match(early.reason, /TEAM_WORKFLOW_PASS_REQUIRED/)
+    await reachReleaseGate(h, workspace, 'auto-unknown')
+    const result = await preExecute({
+      name: 'pwsh',
+      callId: 'unknown-push',
+      arguments: { command: 'git push origin main' },
+      agent: h.main,
+      signal: AbortSignal.timeout(10_000),
+    }, next)
+    assert.equal(result.kind, 'deny')
+    assert.match(result.reason, /TEAM_HITL_APPROVAL_REQUIRED/)
+    assert.equal(nextCalls, 0)
+    const status = await h.call('team_status', {})
+    assert.equal(status.pendingApprovals.length, 1)
+  } finally {
+    rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+test('volatile hitl config is re-read on every pre-execute call so a settings save applies live', async () => {
+  const workspace = mkdtempSync(join(tmpdir(), 'team-workflow-tools-test-'))
+  try {
+    const current = { value: 'off' }
+    const h = createHarness(workspace, { config: { hitl: { get: () => current.value } }, approvalPolicy: 'never' })
+    await h.call('team_begin', { title: 'volatile hitl', request: '配置热更新。', change_type: 'new-feature' })
+    const preExecute = h.listeners.get('tools/pre-execute')[0]
+    let nextCalls = 0
+    const next = async () => { nextCalls++; return { kind: 'allow' } }
+    const exec = (command, callId) => ({
+      name: 'pwsh', callId, arguments: { command }, agent: h.main, signal: AbortSignal.timeout(10_000),
+    })
+    await reachReleaseGate(h, workspace, 'volatile')
+    const allowed = await preExecute(exec('git push origin main', 'volatile-push'), next)
+    assert.equal(allowed.kind, 'allow')
+    assert.equal(nextCalls, 1)
+    current.value = 'on'
+    const blocked = await preExecute(exec('git push origin main', 'volatile-push-2'), next)
+    assert.equal(blocked.kind, 'deny')
+    assert.match(blocked.reason, /TEAM_HITL_APPROVAL_REQUIRED/)
+    assert.equal(nextCalls, 1)
+    const status = await h.call('team_status', {})
+    assert.equal(status.pendingApprovals.length, 1)
   } finally {
     rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }

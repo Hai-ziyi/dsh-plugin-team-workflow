@@ -57,7 +57,12 @@
     # Orchestrator-only gate tools + system-prompt protocol + lifecycle hooks.
     - id: team-workflow-tools
       name: 'dsh-plugin-team-workflow/workflow-tools'
-      config: {}
+      config:
+        # HITL approval strength:
+        #   on   = always hard-block external publish / dangerous shell commands
+        #   off  = never block those commands for approval (final Guardian pass gate still applies)
+        #   auto = block + ask when approval policy is ask; pass directly when policy is never
+        hitl: "on"
 
     - id: preset-architect
       name: '@deepseek-ai/dsh-agent-preset'

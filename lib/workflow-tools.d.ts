@@ -7,6 +7,7 @@
  * verdict capture from `subagent/end`, escalation, and the orchestrator-only
  * system-prompt protocol.
  */
+import z from '@deepseek-ai/schemastery';
 /** Cordis plugin name for the gate subpath. */
 export declare const name = "team-workflow-gates";
 /** Host services needed for tools, events, session lookup and role detection. */
@@ -15,6 +16,24 @@ export declare const PROTOCOL_SECTION_NAME = "team-workflow:protocol";
 export declare const PROTOCOL_ORDER = 2900;
 export declare const MEMORY_SECTION_NAME = "team-workflow:memory-slice";
 export declare const MEMORY_SLICE_ORDER = 50;
+export declare const HITL_MODES: readonly ["on", "off", "auto"];
+export type HitlMode = typeof HITL_MODES[number];
+export interface TeamWorkflowToolsConfig {
+    readonly hitl?: HitlMode | {
+        get(): HitlMode;
+    };
+}
+/**
+ * Schemastery Config schema. `.volatile()` is what makes `hitl` editable live
+ * through the Host settings form (`team-workflow-tools` namespace) and visible
+ * in the Plugins row configuration UI; Cordis validates the raw row config
+ * against this schema before `apply` runs.
+ */
+export declare const Config: z<Schemastery.ObjectS<NoInfer<{
+    hitl: z<"on" | "off" | "auto", "on" | "off" | "auto", "volatile-defined">;
+}>>, Schemastery.ObjectT<NoInfer<{
+    hitl: z<"on" | "off" | "auto", "on" | "off" | "auto", "volatile-defined">;
+}>>, "plain">;
 interface ToolExec {
     readonly signal: AbortSignal;
     readonly agent?: any;
@@ -60,6 +79,10 @@ interface TeamHostContext {
     };
     readonly approval: {
         request(request: any): Promise<'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'>;
+        overrideOf?(session: any): 'ask' | 'never' | undefined;
+        readonly config?: {
+            readonly policy?: 'ask' | 'never';
+        };
     };
     readonly userQuestions: {
         ask(request: any): Promise<{
@@ -78,5 +101,5 @@ interface TeamHostContext {
 }
 export declare const PROTOCOL_TEXT: string;
 /** Register the gate tools, protocol section hook and subagent lifecycle hooks. */
-export declare function apply(ctx: TeamHostContext): void;
+export declare function apply(ctx: TeamHostContext, config?: TeamWorkflowToolsConfig): void;
 export {};

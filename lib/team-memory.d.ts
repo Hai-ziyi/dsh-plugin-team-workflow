@@ -9,10 +9,12 @@
  * Writes are fingerprinted (deduplicated), timestamped, and compacted to a
  * fixed per-layer cap. No model call is involved in trigger-based sediment.
  */
-import type { TeamRoleId, WorkflowState } from './workflow-core.js';
+import { type TeamRoleId, type WorkflowState } from './workflow-core.js';
 export declare const CONSENSUS_CATEGORIES: readonly ["review", "implementation", "release", "tokens", "general"];
 export type ConsensusCategory = typeof CONSENSUS_CATEGORIES[number];
 export type MemoryLayer = 'project' | 'consensus';
+/** Never persist common credential shapes, even if a caller accidentally passes one. */
+export declare function redactSecrets(input: string): string;
 export declare const MAX_ENTRIES_PER_LAYER = 64;
 export declare const MAX_ENTRY_CHARS = 2400;
 export interface MemoryEntry {
@@ -37,6 +39,7 @@ export interface WorkflowMemorySnapshot {
     readonly nextRole: TeamRoleId | null;
     readonly taskFile: 'TASK.md';
     readonly taskVersion: string | null;
+    readonly baselineTaskVersion?: string | null;
     readonly todos: readonly string[];
     readonly reviewCount: number;
     readonly lastReview: {

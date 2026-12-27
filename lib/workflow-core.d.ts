@@ -57,7 +57,9 @@ export interface HandoffRecord {
     readonly taskMode: 'full' | 'delta';
     readonly actionTool: 'architect' | 'guardian' | 'coder' | 'ops' | 'send_message';
     readonly targetName: string;
+    readonly promptHash?: string;
     readonly createdAt: string;
+    readonly consumedAt?: string;
 }
 export interface DuplicateSpawn {
     readonly role: TeamRoleId;
@@ -151,6 +153,8 @@ export declare function isWorkflowState(value: unknown): value is WorkflowState;
 export declare function decideTriage(input: TriageInput): TriageDecision;
 /** Create a fresh, active workflow; triage alone chooses its first role. */
 export declare function createWorkflowState(input: CreateWorkflowInput): WorkflowState;
+/** Fast path has no Architect-created TASK.md; this brief is its explicit spec. */
+export declare function buildFastTaskBrief(state: WorkflowState): string;
 /** Validate and normalize the exact structured shape Guardian is asked to return. */
 export declare function normalizeGuardianReview(value: unknown): GuardianReview;
 /**

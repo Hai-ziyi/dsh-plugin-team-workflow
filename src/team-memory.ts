@@ -14,11 +14,22 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 
-import type { TeamRoleId, WorkflowState } from './workflow-core.js'
+import { buildFastTaskBrief, type TeamRoleId, type WorkflowState } from './workflow-core.js'
 
 export const CONSENSUS_CATEGORIES = ['review', 'implementation', 'release', 'tokens', 'general'] as const
 export type ConsensusCategory = typeof CONSENSUS_CATEGORIES[number]
 export type MemoryLayer = 'project' | 'consensus'
+
+/** Never persist common credential shapes, even if a caller accidentally passes one. */
+export function redactSecrets(input: string): string {
+  return input
+    .replace(/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g, '[REDACTED:github-token]')
+    .replace(/\bsk-[A-Za-z0-9_-]{16,}\b/g, '[REDACTED:api-key]')
+    .replace(/\bAKIA[0-9A-Z]{16}\b/g, '[REDACTED:aws-access-key]')
+    .replace(/\b(?:xox[baprs])-[A-Za-z0-9-]{10,}\b/g, '[REDACTED:slack-token]')
+    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi, '$1[REDACTED:bearer-token]')
+    .replace(/\b(token|secret|password|passwd|api[_-]?key)\s*([:=])\s*([^\s"']{8,})/gi, '$1$2[REDACTED]')
+}
 
 export const MAX_ENTRIES_PER_LAYER = 64
 export const MAX_ENTRY_CHARS = 2400
@@ -46,6 +57,7 @@ export interface WorkflowMemorySnapshot {
   readonly nextRole: TeamRoleId | null
   readonly taskFile: 'TASK.md'
   readonly taskVersion: string | null
+  readonly baselineTaskVersion?: string | null
   readonly todos: readonly string[]
   readonly reviewCount: number
   readonly lastReview: {
@@ -166,7 +178,7 @@ function clipText(text: string): string {
 }
 
 function makeEntry(layer: MemoryLayer, input: AddMemoryInput, at: string): MemoryEntry {
-  const text = clipText(input.text)
+  const text = clipText(redactSecrets(input.text))
   if (text === '') throw new Error('team memory: entry text must be non-empty')
   const category = layer === 'consensus' ? (input.category ?? 'general') : input.category
   if (layer === 'consensus' && (category === undefined || !CONSENSUS_CATEGORIES.includes(category))) {
@@ -334,14 +346,14 @@ export function memoryEntryLine(entry: MemoryEntry): string {
   return `- [${entry.updatedAt}] ${category}${entry.text}${tags}`
 }
 
-function detectTechStack(workspace: string): string {
+function detectDirectoryTechStack(dir: string): string[] {
   const detected: string[] = []
   const add = (name: string) => { if (!detected.includes(name)) detected.push(name) }
-  const exists = (name: string) => existsSync(join(workspace, name))
+  const exists = (name: string) => existsSync(join(dir, name))
   if (exists('package.json')) {
     add('Node.js')
     try {
-      const pkg = JSON.parse(readFileSync(join(workspace, 'package.json'), 'utf8')) as Record<string, unknown>
+      const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as Record<string, unknown>
       const deps = Object.keys({ ...(pkg.dependencies as object ?? {}), ...(pkg.devDependencies as object ?? {}) })
       if (deps.includes('typescript') || exists('tsconfig.json')) add('TypeScript')
       if (deps.includes('js-yaml')) add('js-yaml')
@@ -362,7 +374,26 @@ function detectTechStack(workspace: string): string {
   if (exists('build.gradle') || exists('build.gradle.kts')) add('Java/Gradle')
   if (exists('Gemfile')) add('Ruby')
   if (exists('composer.json')) add('PHP')
-  return detected.length === 0 ? '未检测到常见技术栈清单（可能是纯文档或配置项目）。' : detected.join('、')
+  return detected
+}
+
+function detectTechStack(workspace: string): string {
+  const parts: string[] = []
+  const root = detectDirectoryTechStack(workspace)
+  if (root.length > 0) parts.push(root.join('、'))
+  const manifests = ['package.json', 'tsconfig.json', 'pyproject.toml', 'requirements.txt', 'go.mod', 'Cargo.toml', 'pom.xml', 'build.gradle', 'Gemfile', 'composer.json']
+  try {
+    for (const entry of readdirSync(workspace, { withFileTypes: true })) {
+      if (!entry.isDirectory() || ['.git', '.dsh', 'node_modules', '.pnpm-store', 'dist'].includes(entry.name)) continue
+      const child = join(workspace, entry.name)
+      if (!manifests.some(name => existsSync(join(child, name)))) continue
+      const stack = detectDirectoryTechStack(child)
+      if (stack.length > 0) parts.push(`${entry.name}: ${stack.join('、')}`)
+    }
+  } catch {
+    // The top-level listing is best-effort; the root detection above still stands.
+  }
+  return parts.length === 0 ? '未检测到常见技术栈清单（可能是纯文档或配置项目）。' : parts.join('；')
 }
 
 function projectStructure(workspace: string): string {
@@ -439,6 +470,11 @@ export function syncWorkflowMemory(state: WorkflowState): { triggered: string[] 
   const old = store.workflow !== null && store.workflow.workflowId === state.workflowId ? store.workflow : null
   const task = readTask(workspace)
   const triggered: string[] = []
+  const fastBrief = state.mode === 'fast' ? buildFastTaskBrief(state) : null
+  const fastBriefVersion = fastBrief === null ? null : `sha256:${createHash('sha256').update(fastBrief, 'utf8').digest('hex').slice(0, 12)}`
+  const baselineTaskVersion = state.mode === 'fast'
+    ? null
+    : (old === null ? task.taskVersion : (old.baselineTaskVersion !== undefined ? old.baselineTaskVersion : task.taskVersion))
 
   if (old !== null && state.reviews.length > old.reviewCount) {
     for (let reviewIndex = old.reviewCount; reviewIndex < state.reviews.length; reviewIndex++) {
@@ -480,12 +516,21 @@ export function syncWorkflowMemory(state: WorkflowState): { triggered: string[] 
     }
   }
   if (state.status === 'completed' && old?.status !== 'completed') {
-    upsertMemoryEntry(store, 'project', {
-      text: `发布流程完成：《${state.title}》。TASK.md 版本：${task.taskVersion ?? '尚无'}；Ops 本地发布清单/命令阶段收口；对外动作以用户批准记录为准。`,
-      tags: ['trigger:release-completed', 'release', state.workflowId],
-      source: 'trigger:release-completed',
-    }, state.updatedAt)
-    triggered.push('release_completed')
+    if (state.mode === 'fast') {
+      upsertMemoryEntry(store, 'project', {
+        text: `快路径完成：《${state.title}》。${state.request} 快路径任务简报版本：${fastBriefVersion ?? '尚无'}；未进入 Ops，不是发布记录。`,
+        tags: ['trigger:fast-fix-completed', 'fast-fix', state.workflowId],
+        source: 'trigger:fast-fix-completed',
+      }, state.updatedAt)
+      triggered.push('fast_fix_completed')
+    } else {
+      upsertMemoryEntry(store, 'project', {
+        text: `发布流程完成：《${state.title}》。TASK.md 版本：${task.taskVersion ?? '尚无'}；Ops 本地发布清单/命令阶段收口；对外动作以用户批准记录为准。`,
+        tags: ['trigger:release-completed', 'release', state.workflowId],
+        source: 'trigger:release-completed',
+      }, state.updatedAt)
+      triggered.push('release_completed')
+    }
   }
 
   const lastDecision = old?.lastDecision ?? null
@@ -499,8 +544,9 @@ export function syncWorkflowMemory(state: WorkflowState): { triggered: string[] 
     roundLimit: state.maxRoundsPerPhase,
     nextRole: state.nextRole,
     taskFile: 'TASK.md',
-    taskVersion: task.taskVersion,
-    todos: task.todos,
+    taskVersion: state.mode === 'fast' ? fastBriefVersion : task.taskVersion,
+    baselineTaskVersion,
+    todos: state.mode === 'fast' ? [] : task.todos,
     reviewCount: state.reviews.length,
     lastReview: state.lastReview === null ? null : {
       verdict: state.lastReview.verdict,
