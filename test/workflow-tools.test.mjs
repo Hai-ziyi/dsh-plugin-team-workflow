@@ -882,6 +882,116 @@ test('hitl=auto without any readable policy fails closed into the normal approva
   }
 })
 
+test('send_message continuation is hard-gated on the exact unconsumed handoff message and child', async () => {
+  const workspace = mkdtempSync(join(tmpdir(), 'team-workflow-tools-test-'))
+  try {
+    const h = createHarness(workspace)
+    await h.call('team_begin', { title: '续接硬 gate', request: '验证 send_message 不可绕过 handoff。', change_type: 'new-feature' })
+    writeFileSync(join(workspace, 'TASK.md'), TASK_MD, 'utf8')
+    const preExecute = h.listeners.get('tools/pre-execute')[0]
+    const next = async () => ({ kind: 'allow' })
+    const exec = (name, args, callId) => ({ name, arguments: args, agent: h.main, callId, signal: AbortSignal.timeout(10_000) })
+
+    const h1 = await h.call('team_handoff', {})
+    const wrongSend = await preExecute(exec('send_message', { agent: 'team-architect', message: '绕过交接' }, 'send-wrong-phase'), next)
+    assert.equal(wrongSend.kind, 'deny')
+    assert.match(wrongSend.reason, /TEAM_WORKFLOW_HANDOFF_MISMATCH/)
+    const archNext = await preExecute(exec('architect', h1.action.arguments, 'arch-start'), next)
+    assert.equal(archNext.kind, 'allow')
+    h.addChild('arch-reuse', 'architect', 'team-architect')
+    h.emit('subagent/start', { parentSessionId: h.main.id, id: 'arch-reuse' })
+    h.emit('subagent/end', { parentSessionId: h.main.id, id: 'arch-reuse', stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: 'plan ready' }] })
+
+    const h2 = await h.call('team_handoff', {})
+    assert.equal(h2.action.tool, 'guardian')
+    const guardNext = await preExecute(exec('guardian', h2.action.arguments, 'guard-start'), next)
+    assert.equal(guardNext.kind, 'allow')
+    h.addChild('guard-reuse', 'guardian', 'team-guardian')
+    h.emit('subagent/start', { parentSessionId: h.main.id, id: 'guard-reuse' })
+    h.emit('subagent/end', {
+      parentSessionId: h.main.id,
+      id: 'guard-reuse',
+      stopReason: 'completed',
+      lastAssistantMessage: [{ type: 'text', text: JSON.stringify({ verdict: 'fail', issues: [{ section: '§5', severity: 'minor', comment: '补充实现细节' }], summary: '需要修订' }) }],
+    })
+    const h3 = await h.call('team_handoff', { task_mode: 'delta', task_delta: '补充实现细节。' })
+    assert.equal(h3.role, 'architect')
+    assert.equal(h3.taskMode, 'delta')
+    assert.equal(h3.action.tool, 'send_message')
+    assert.equal(h3.action.arguments.agent, 'team-architect')
+
+    let nextCalls = 0
+    const countedNext = async () => { nextCalls++; return { kind: 'allow' } }
+    const tampered = await preExecute(exec('send_message', { ...h3.action.arguments, message: `${h3.action.arguments.message}\nTAMPERED` }, 'send-tamper'), countedNext)
+    assert.equal(tampered.kind, 'deny')
+    assert.match(tampered.reason, /TEAM_WORKFLOW_HANDOFF_MISMATCH/)
+    const wrongAgent = await preExecute(exec('send_message', { ...h3.action.arguments, agent: 'team-coder' }, 'send-agent'), countedNext)
+    assert.equal(wrongAgent.kind, 'deny')
+    assert.match(wrongAgent.reason, /TEAM_WORKFLOW_HANDOFF_MISMATCH/)
+    assert.equal(nextCalls, 0)
+
+    const allowed = await preExecute(exec('send_message', h3.action.arguments, 'send-exact'), countedNext)
+    assert.equal(allowed.kind, 'allow')
+    assert.equal(nextCalls, 1)
+    const duplicate = await preExecute(exec('send_message', h3.action.arguments, 'send-dup'), countedNext)
+    assert.equal(duplicate.kind, 'deny')
+    assert.match(duplicate.reason, /TEAM_WORKFLOW_HANDOFF_CONSUMED/)
+    assert.equal(nextCalls, 1)
+  } finally {
+    rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+test('completed workflow allows one-shot approval for dangerous cleanup without changing completed status', async () => {
+  const workspace = mkdtempSync(join(tmpdir(), 'team-workflow-tools-test-'))
+  try {
+    const h = createHarness(workspace, { approvalPolicy: 'ask' })
+    await h.call('team_begin', { title: '完成后清理', request: '验证完成后仍能申请一次性审批。', change_type: 'new-feature' })
+    await reachReleaseGate(h, workspace, 'post-complete')
+    const ops = h.addChild('ops-done', 'ops', 'team-ops')
+    h.emit('subagent/start', { parentSessionId: h.main.id, id: ops.id })
+    h.emit('subagent/end', { parentSessionId: h.main.id, id: ops.id, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: 'local release checklist complete' }] })
+    let status = await h.call('team_status', {})
+    assert.equal(status.status, 'completed')
+    assert.equal(status.active, false)
+
+    const preExecute = h.listeners.get('tools/pre-execute')[0]
+    let nextCalls = 0
+    const next = async () => { nextCalls++; return { kind: 'allow' } }
+    const exec = (command, callId) => ({ name: 'pwsh', callId, arguments: { command }, agent: h.main, signal: AbortSignal.timeout(10_000) })
+    const blocked = await preExecute(exec('rm -rf build', 'post-rm-1'), next)
+    assert.equal(blocked.kind, 'deny')
+    assert.match(blocked.reason, /TEAM_HITL_APPROVAL_REQUIRED/)
+    assert.equal(nextCalls, 0)
+    status = await h.call('team_status', {})
+    assert.equal(status.pendingApprovals.length, 1)
+    const approvalId = status.pendingApprovals[0].id
+
+    h.approvalOutcomes.push('allowed-once')
+    const granted = await h.call('team_request_approval', { approval_id: approvalId })
+    assert.equal(granted.approved, true)
+    assert.equal(granted.status, 'completed')
+    assert.equal(granted.pendingApprovals.length, 0)
+    assert.match(granted.nextStep, /Workflow remains completed/)
+    const allowed = await preExecute(exec('rm -rf build', 'post-rm-2'), next)
+    assert.equal(allowed.kind, 'allow')
+    assert.equal(nextCalls, 1)
+
+    const blockedAgain = await preExecute(exec('rm -rf dist', 'post-rm-3'), next)
+    assert.equal(blockedAgain.kind, 'deny')
+    status = await h.call('team_status', {})
+    assert.equal(status.pendingApprovals.length, 1)
+    h.approvalOutcomes.push('rejected')
+    const rejected = await h.call('team_request_approval', { approval_id: status.pendingApprovals[0].id })
+    assert.equal(rejected.approved, false)
+    assert.equal(rejected.status, 'completed')
+    assert.equal(rejected.escalation, null)
+    assert.equal(nextCalls, 1)
+  } finally {
+    rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
 test('volatile hitl config is re-read on every pre-execute call so a settings save applies live', async () => {
   const workspace = mkdtempSync(join(tmpdir(), 'team-workflow-tools-test-'))
   try {

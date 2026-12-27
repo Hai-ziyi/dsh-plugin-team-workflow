@@ -772,7 +772,7 @@ function buildGateTools(ctx: TeamHostContext, getHitl: () => HitlMode): ToolDefi
         throw new TeamWorkflowError('team_request_approval: only the orchestrating root Agent may request human approval; a subagent must report the blocked action to its parent.', 'DELEGATED_CALLER')
       }
       const state = readStateOrThrow(agent)
-      if (state.status !== 'active') {
+      if (state.status !== 'active' && state.status !== 'completed') {
         throw new TeamWorkflowError(`Team workflow is ${state.status}; approval requests are closed.`, 'GATE_CLOSED')
       }
       const workspace = workspaceOf(agent)
@@ -817,10 +817,21 @@ function buildGateTools(ctx: TeamHostContext, getHitl: () => HitlMode): ToolDefi
           approved: true,
           command: action.command,
           ...statusPayload(next, agent),
-          nextStep: 'Call team_handoff again. The approved exact command is appended to the handoff prompt; let the same role retry it once.',
+          nextStep: state.status === 'completed'
+            ? 'Workflow remains completed. Retry the approved exact command once; the one-shot grant is consumed by the matching pre-execute call.'
+            : 'Call team_handoff again. The approved exact command is appended to the handoff prompt; let the same role retry it once.',
         }
       }
       if (outcome === 'rejected') {
+        if (state.status === 'completed') {
+          const next: WorkflowState = {
+            ...state,
+            lastError: `User rejected ${action.label} (${action.id}); the command did not execute and the workflow remains completed.`,
+            updatedAt: now,
+          }
+          saveWorkflowState(next)
+          return { approvalId: action.id, outcome, approved: false, command: action.command, ...statusPayload(next, agent) }
+        }
         const next = escalateWorkflow(
           state,
           'approval_rejected',
@@ -974,7 +985,7 @@ function contentText(blocks: unknown): string {
     .join('\n')
 }
 
-function handleSubagentEnd(ctx: TeamHostContext, info: any): void {
+function handleSubagentEnd(ctx: TeamHostContext, getHitl: () => HitlMode, info: any): void {
   try {
     const parent = ctx.agents.get(info.parentSessionId)
     if (parent === undefined) return
@@ -986,7 +997,7 @@ function handleSubagentEnd(ctx: TeamHostContext, info: any): void {
     const role = childRecord.role
     const at = new Date().toISOString()
     const text = contentText(info.lastAssistantMessage)
-    const waitingApprovals = pendingApprovalActions(workspace, parent.id)
+    const waitingApprovals = hitlGateBypassed(getHitl(), ctx, parent) ? [] : pendingApprovalActions(workspace, parent.id)
     if (waitingApprovals.length > 0) {
       saveWorkflowState({
         ...state,
@@ -1067,8 +1078,12 @@ function hitlGateBypassed(hitl: HitlMode, ctx: TeamHostContext, agent: any): boo
  * the tool must match the latest unconsumed handoff for the current phase and
  * round, including its exact target name and prompt.
  */
-async function checkRoleDelegationGate(ctx: TeamHostContext, hitl: HitlMode, exec: any): Promise<any | null> {
-  const role = String(exec.name)
+async function checkDelegationGate(ctx: TeamHostContext, hitl: HitlMode, exec: any): Promise<any | null> {
+  const toolName = String(exec.name)
+  const isRole = ROLE_SET.has(toolName)
+  const isSend = toolName === 'send_message'
+  if (!isRole && !isSend) return null
+  const role = isRole ? toolName : undefined
   const agent = exec.agent
   const deny = (code: string, reason: string) => ({
     kind: 'deny',
@@ -1081,20 +1096,48 @@ async function checkRoleDelegationGate(ctx: TeamHostContext, hitl: HitlMode, exe
   const workspace = workspaceOf(root)
   const state = loadWorkflowState(workspace, root.id)
   if (state === undefined) {
-    return deny('TEAM_WORKFLOW_HANDOFF_REQUIRED', `当前没有团队工作流状态；禁止直接调用 ${role} 工具。先 team_begin，再调用 team_handoff 并原样使用返回的 action。`)
+    if (isSend) return null
+    return deny('TEAM_WORKFLOW_HANDOFF_REQUIRED', `当前没有团队工作流状态；禁止直接调用 ${toolName} 工具。先 team_begin，再调用 team_handoff 并原样使用返回的 action。`)
   }
   if (state.status !== 'active') {
-    return deny('TEAM_WORKFLOW_GATE_CLOSED', `工作流状态为 ${state.status}，不再接受新的委派（${role} 未启动）。`)
+    if (isSend) return null
+    return deny('TEAM_WORKFLOW_GATE_CLOSED', `工作流状态为 ${state.status}，不再接受新的委派（${toolName} 未启动）。`)
   }
   const pending = hitlGateBypassed(hitl, ctx, root) ? [] : pendingApprovalActions(workspace, root.id)
   if (pending.length > 0) {
     return deny('TEAM_HITL_APPROVAL_REQUIRED', `存在未决审批 ${pending[0]!.id}；先由主 Agent 调用 team_request_approval，期间禁止新的委派。`)
   }
+  const index = state.handoffs.length - 1
+  const handoff = index >= 0 ? state.handoffs[index]! : undefined
+  if (isSend) {
+    if (handoff === undefined || handoff.role !== state.nextRole || handoff.phase !== state.phase || handoff.round !== state.round) {
+      return deny('TEAM_WORKFLOW_HANDOFF_REQUIRED', '禁止直接调用 send_message：当前没有与 phase/round 匹配的 handoff。先调用 team_handoff 并原样执行 action。')
+    }
+    if (handoff.consumedAt !== undefined) {
+      return deny('TEAM_WORKFLOW_HANDOFF_CONSUMED', `该 handoff 已执行过一次（${handoff.consumedAt}），不能重复发送；需要再次续接请重新 team_handoff。`)
+    }
+    if (handoff.actionTool !== 'send_message') {
+      return deny('TEAM_WORKFLOW_HANDOFF_MISMATCH', `本步 handoff 要求使用 ${handoff.actionTool} 重新委派，不是 send_message。`)
+    }
+    const args = exec.arguments !== null && typeof exec.arguments === 'object' ? exec.arguments as Record<string, unknown> : {}
+    if (args.agent !== handoff.targetName) {
+      return deny('TEAM_WORKFLOW_HANDOFF_MISMATCH', `send_message 的 agent 必须与 handoff 完全一致（期望 ${handoff.targetName}，实际 ${String(args.agent)}）。`)
+    }
+    if (typeof args.message !== 'string' || (handoff.promptHash !== undefined && sha256Text(args.message).slice(0, 32) !== handoff.promptHash)) {
+      return deny('TEAM_WORKFLOW_HANDOFF_MISMATCH', 'send_message 的 message 必须与最近一次 team_handoff 返回的 action 完全一致，不能用自定义消息绕过交接。')
+    }
+    const now = new Date().toISOString()
+    saveWorkflowState({
+      ...state,
+      handoffs: state.handoffs.map((item, itemIndex) => itemIndex === index ? { ...item, consumedAt: now } : item),
+      updatedAt: now,
+    })
+    return null
+  }
+  if (role === undefined) return null
   if (state.nextRole !== role) {
     return deny('TEAM_WORKFLOW_ROLE_NOT_ALLOWED', `当前 gate 只允许 ${state.nextRole ?? '无'}，拒绝直接调用 ${role}。请按 team_status/team_handoff 流程。`)
   }
-  const index = state.handoffs.length - 1
-  const handoff = index >= 0 ? state.handoffs[index]! : undefined
   if (handoff === undefined || handoff.role !== role || handoff.phase !== state.phase || handoff.round !== state.round) {
     return deny('TEAM_WORKFLOW_HANDOFF_REQUIRED', `禁止直接调用 ${role}：没有与当前 phase/round 匹配的 handoff。先调用 team_handoff 并原样执行 action。`)
   }
@@ -1124,8 +1167,8 @@ async function checkRoleDelegationGate(ctx: TeamHostContext, hitl: HitlMode, exe
 async function handlePreToolExecute(ctx: TeamHostContext, getHitl: () => HitlMode, exec: any, next: () => Promise<any>): Promise<any> {
   try {
     const hitl = getHitl()
-    if (typeof exec.name === 'string' && ROLE_SET.has(exec.name)) {
-      const decision = await checkRoleDelegationGate(ctx, hitl, exec)
+    if (typeof exec.name === 'string' && (ROLE_SET.has(exec.name) || exec.name === 'send_message')) {
+      const decision = await checkDelegationGate(ctx, hitl, exec)
       if (decision !== null) return decision
       return await next()
     }
@@ -1187,7 +1230,7 @@ async function handlePreToolExecute(ctx: TeamHostContext, getHitl: () => HitlMod
         info: { name: 'TeamWorkflowHitl', code: 'TEAM_HITL_NO_WORKFLOW' },
       }
     }
-    if (state.status !== 'active') {
+    if (state.status !== 'active' && state.status !== 'completed') {
       return {
         kind: 'deny',
         reason: `TEAM_HITL_APPROVAL_REQUIRED: 工作流状态为 ${state.status}，不再接受新的对外发布/危险操作；${classification.label} 未执行。`,
@@ -1240,7 +1283,7 @@ export function apply(ctx: TeamHostContext, config: TeamWorkflowToolsConfig = {}
   }
   ctx.on('agent/created', (payload: any) => { handleAgentCreated(ctx, payload) })
   ctx.on('subagent/start', (info: any) => { handleSubagentStart(ctx, info) })
-  ctx.on('subagent/end', (info: any) => { handleSubagentEnd(ctx, info) })
+  ctx.on('subagent/end', (info: any) => { handleSubagentEnd(ctx, getHitl, info) })
   ctx.on('tools/pre-execute', (exec: any, next: () => Promise<any>) => handlePreToolExecute(ctx, getHitl, exec, next))
   // After a live plugin reload, existing Agents must receive the same
   // protocol/tool isolation as Agents created after the reload.

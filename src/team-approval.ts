@@ -15,6 +15,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { join } from 'node:path'
 
 import type { TeamRoleId } from './workflow-core.js'
+import { withFileLockSync } from './file-lock.js'
 
 export type HitlActionKind = 'external-publish' | 'dangerous-operation'
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'cancelled' | 'unavailable' | 'consumed'
@@ -188,46 +189,50 @@ export function recordPendingApproval(workspace: string, input: {
   readonly command: string
   readonly createdAt: string
 }): ApprovalAction {
-  const { store } = load(workspace)
-  const fingerprint = approvalFingerprint(input)
-  const existing = store.actions.find(action => action.status === 'pending' && approvalFingerprint(action) === fingerprint)
-  if (existing !== undefined) return existing
-  const action: ApprovalAction = {
-    id: `approval-${randomUUID()}`,
-    workflowId: input.workflowId,
-    mainSessionId: input.mainSessionId,
-    role: input.role,
-    toolName: input.toolName,
-    callId: input.callId ?? null,
-    action: input.classification.action,
-    label: input.classification.label,
-    command: input.command,
-    reason: `团队工作流 ${input.workflowId} 的 ${input.role} 请求执行${input.classification.label}：${input.command.slice(0, 500)}`,
-    createdAt: input.createdAt,
-    status: 'pending',
-  }
-  store.actions.push(action)
-  save(workspace, store)
-  return action
+  return withFileLockSync(storePath(workspace), () => {
+    const { store } = load(workspace)
+    const fingerprint = approvalFingerprint(input)
+    const existing = store.actions.find(action => action.status === 'pending' && approvalFingerprint(action) === fingerprint)
+    if (existing !== undefined) return existing
+    const action: ApprovalAction = {
+      id: `approval-${randomUUID()}`,
+      workflowId: input.workflowId,
+      mainSessionId: input.mainSessionId,
+      role: input.role,
+      toolName: input.toolName,
+      callId: input.callId ?? null,
+      action: input.classification.action,
+      label: input.classification.label,
+      command: input.command,
+      reason: `团队工作流 ${input.workflowId} 的 ${input.role} 请求执行${input.classification.label}：${input.command.slice(0, 500)}`,
+      createdAt: input.createdAt,
+      status: 'pending',
+    }
+    store.actions.push(action)
+    save(workspace, store)
+    return action
+  })
 }
 
 /** Mark a pending action as decided (approved / rejected / retryable outcome). */
 export function setApprovalOutcome(workspace: string, id: string, outcome: 'allowed-once' | 'rejected' | 'cancelled' | 'unavailable', at: string): ApprovalAction {
-  const { store } = load(workspace)
-  const index = store.actions.findIndex(action => action.id === id)
-  if (index < 0) throw new Error(`team approval: unknown approval id ${id}`)
-  const current = store.actions[index]!
-  const next: ApprovalAction = {
-    ...current,
-    // cancelled/unavailable are retryable: the action stays pending so the
-    // workflow gate cannot continue without an actual approval.
-    status: outcome === 'allowed-once' ? 'approved' : outcome === 'rejected' ? 'rejected' : current.status,
-    decidedAt: at,
-    lastOutcome: outcome,
-  }
-  store.actions.splice(index, 1, next)
-  save(workspace, store)
-  return next
+  return withFileLockSync(storePath(workspace), () => {
+    const { store } = load(workspace)
+    const index = store.actions.findIndex(action => action.id === id)
+    if (index < 0) throw new Error(`team approval: unknown approval id ${id}`)
+    const current = store.actions[index]!
+    const next: ApprovalAction = {
+      ...current,
+      // cancelled/unavailable are retryable: the action stays pending so the
+      // workflow gate cannot continue without an actual approval.
+      status: outcome === 'allowed-once' ? 'approved' : outcome === 'rejected' ? 'rejected' : current.status,
+      decidedAt: at,
+      lastOutcome: outcome,
+    }
+    store.actions.splice(index, 1, next)
+    save(workspace, store)
+    return next
+  })
 }
 
 /**
@@ -241,13 +246,15 @@ export function consumeApprovalGrant(workspace: string, input: {
   readonly command: string
   readonly at: string
 }): ApprovalAction | undefined {
-  const { store } = load(workspace)
-  const fingerprint = approvalFingerprint(input)
-  const index = store.actions.findIndex(action => action.status === 'approved' && approvalFingerprint(action) === fingerprint)
-  if (index < 0) return undefined
-  const current = store.actions[index]!
-  const next: ApprovalAction = { ...current, status: 'consumed', consumedAt: input.at, lastOutcome: 'allowed-once' }
-  store.actions.splice(index, 1, next)
-  save(workspace, store)
-  return next
+  return withFileLockSync(storePath(workspace), () => {
+    const { store } = load(workspace)
+    const fingerprint = approvalFingerprint(input)
+    const index = store.actions.findIndex(action => action.status === 'approved' && approvalFingerprint(action) === fingerprint)
+    if (index < 0) return undefined
+    const current = store.actions[index]!
+    const next: ApprovalAction = { ...current, status: 'consumed', consumedAt: input.at, lastOutcome: 'allowed-once' }
+    store.actions.splice(index, 1, next)
+    save(workspace, store)
+    return next
+  })
 }

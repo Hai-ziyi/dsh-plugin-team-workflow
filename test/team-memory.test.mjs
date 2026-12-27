@@ -318,3 +318,59 @@ test('common credential shapes are redacted before memory persistence', () => {
     rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })
+
+test('memory slices stay bounded and keep the newest project entries within the per-group budget', () => {
+  const workspace = makeWorkspace()
+  try {
+    for (let index = 0; index < 30; index++) {
+      const at = new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString()
+      addTeamMemory(workspace, 'project', { text: `BUDGET_ENTRY_${String(index).padStart(2, '0')}` }, at)
+    }
+    const orchestrator = buildMemorySliceText(workspace, 'orchestrator')
+    assert.match(orchestrator, /BUDGET_ENTRY_29/)
+    assert.match(orchestrator, /BUDGET_ENTRY_06/)
+    assert.doesNotMatch(orchestrator, /BUDGET_ENTRY_00/)
+    assert.doesNotMatch(orchestrator, /BUDGET_ENTRY_05/)
+    assert.match(orchestrator, /另有 6 条记忆已省略/)
+    const architect = buildMemorySliceText(workspace, 'architect')
+    assert.match(architect, /BUDGET_ENTRY_29/)
+    assert.doesNotMatch(architect, /BUDGET_ENTRY_00/)
+    assert.match(architect, /另有 6 条记忆已省略/)
+  } finally {
+    rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+test('memory slice ranking keeps an older entry relevant to the active workflow ahead of newer unrelated entries', () => {
+  const workspace = makeWorkspace()
+  try {
+    const state = createWorkflowState({
+      workflowId: 'tw-relevance-test',
+      mainSessionId: 'main-relevance',
+      workspace,
+      title: 'POW_UNIQUE 优化',
+      request: '修复 POW_UNIQUE 相关问题。',
+      background: '相关性排序测试。',
+      changeType: 'new-feature',
+      confirmedSmallBug: false,
+      localOnly: false,
+      now: NOW,
+    })
+    saveWorkflowState(state)
+    addTeamMemory(workspace, 'project', { text: 'RELEVANT_OLD_FACT POW_UNIQUE' }, '2026-01-01T00:00:00.000Z')
+    for (let index = 0; index < 30; index++) {
+      const at = new Date(Date.UTC(2026, 0, 1, 0, 0, 1 + index)).toISOString()
+      addTeamMemory(workspace, 'project', { text: `UNRELATED_${String(index).padStart(2, '0')}` }, at)
+    }
+    const slice = buildMemorySliceText(workspace, 'orchestrator')
+    assert.match(slice, /RELEVANT_OLD_FACT/)
+    assert.match(slice, /UNRELATED_29/)
+    assert.doesNotMatch(slice, /UNRELATED_00/)
+    assert.match(slice, /另有 7 条记忆已省略/)
+    const architect = buildMemorySliceText(workspace, 'architect')
+    assert.match(architect, /RELEVANT_OLD_FACT/)
+    assert.doesNotMatch(architect, /UNRELATED_00/)
+  } finally {
+    rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
