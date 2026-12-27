@@ -7,7 +7,9 @@ import test from 'node:test'
 import {
   addTeamMemory,
   bootstrapTeamMemory,
+  buildMemoryDynamicContext,
   buildMemorySliceText,
+  buildMemoryStaticSection,
   loadTeamMemory,
   readTeamMemory,
   redactSecrets,
@@ -370,6 +372,95 @@ test('memory slice ranking keeps an older entry relevant to the active workflow 
     const architect = buildMemorySliceText(workspace, 'architect')
     assert.match(architect, /RELEVANT_OLD_FACT/)
     assert.doesNotMatch(architect, /UNRELATED_00/)
+  } finally {
+    rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+test('memory slices inject compact previews instead of full long entries', () => {
+  const workspace = makeWorkspace()
+  try {
+    const longText = `LONG_ENTRY_${'Z'.repeat(900)}_TAIL_SENTINEL`
+    addTeamMemory(workspace, 'project', { text: longText }, NOW)
+    const slice = buildMemorySliceText(workspace, 'orchestrator')
+    assert.match(slice, /LONG_ENTRY_ZZZ/)
+    assert.match(slice, /…/)
+    assert.match(slice, /\{preview; full:[0-9a-f]+\}/)
+    assert.doesNotMatch(slice, /_TAIL_SENTINEL/)
+    assert.ok(slice.length < 1200, 'one previewed long entry must stay small')
+  } finally {
+    rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+test('static memory sections hold stable consensus while dynamic contexts hold project and workflow state', () => {
+  const workspace = makeWorkspace()
+  try {
+    let state = makeState(workspace)
+    saveWorkflowState(state)
+    addTeamMemory(workspace, 'project', { text: 'PROJECT_SENTINEL', tags: ['project'] }, NOW)
+    for (const [category, token] of [
+      ['review', 'REVIEW_SENTINEL'],
+      ['implementation', 'IMPL_SENTINEL'],
+      ['release', 'RELEASE_SENTINEL'],
+      ['tokens', 'TOKEN_SENTINEL'],
+    ]) addTeamMemory(workspace, 'consensus', { text: token, category }, NOW)
+    state = recordRoleCompletion(state, 'architect', 'completed', 'plan', LATER)
+    state = recordGuardianReview(state, FAIL, LATER)
+    saveWorkflowState(state)
+
+    const architectStatic = buildMemoryStaticSection(workspace, 'architect')
+    const architectDynamic = buildMemoryDynamicContext(workspace, 'architect')
+    for (const token of ['REVIEW_SENTINEL', 'IMPL_SENTINEL', 'RELEASE_SENTINEL', 'TOKEN_SENTINEL']) assert.match(architectStatic, new RegExp(token))
+    assert.doesNotMatch(architectStatic, /PROJECT_SENTINEL/)
+    assert.match(architectDynamic, /PROJECT_SENTINEL/)
+    assert.doesNotMatch(architectDynamic, /REVIEW_SENTINEL|IMPL_SENTINEL|RELEASE_SENTINEL|TOKEN_SENTINEL/)
+
+    const guardianStatic = buildMemoryStaticSection(workspace, 'guardian')
+    const guardianDynamic = buildMemoryDynamicContext(workspace, 'guardian')
+    assert.match(guardianStatic, /REVIEW_SENTINEL/)
+    assert.doesNotMatch(guardianStatic, /PROJECT_SENTINEL|IMPL_SENTINEL|RELEASE_SENTINEL|TOKEN_SENTINEL|VERDICT_SENTINEL/)
+    assert.match(guardianDynamic, /VERDICT_SENTINEL/)
+    assert.doesNotMatch(guardianDynamic, /PROJECT_SENTINEL|REVIEW_SENTINEL|IMPL_SENTINEL|RELEASE_SENTINEL|TOKEN_SENTINEL/)
+
+    const coderStatic = buildMemoryStaticSection(workspace, 'coder')
+    const coderDynamic = buildMemoryDynamicContext(workspace, 'coder')
+    assert.match(coderStatic, /IMPL_SENTINEL/)
+    assert.doesNotMatch(coderStatic, /PROJECT_SENTINEL|REVIEW_SENTINEL|RELEASE_SENTINEL|TOKEN_SENTINEL/)
+    assert.match(coderDynamic, /TASK\.md/)
+    assert.match(coderDynamic, /P0 修复并补回归测试/)
+    assert.doesNotMatch(coderDynamic, /PROJECT_SENTINEL|REVIEW_SENTINEL|VERDICT_SENTINEL/)
+
+    const opsStatic = buildMemoryStaticSection(workspace, 'ops')
+    assert.match(opsStatic, /RELEASE_SENTINEL/)
+    assert.match(opsStatic, /TOKEN_SENTINEL/)
+    assert.equal(buildMemoryDynamicContext(workspace, 'ops'), '')
+    assert.equal(buildMemoryStaticSection(workspace, 'orchestrator'), '')
+    const orchestratorDynamic = buildMemoryDynamicContext(workspace, 'orchestrator')
+    assert.match(orchestratorDynamic, /PROJECT_SENTINEL/)
+    assert.match(orchestratorDynamic, /最近工作流状态/)
+    assert.match(orchestratorDynamic, /VERDICT_SENTINEL/)
+    assert.doesNotMatch(orchestratorDynamic, /REVIEW_SENTINEL|IMPL_SENTINEL/)
+  } finally {
+    rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+test('long memory previews center on the first relevant workflow query token', () => {
+  const workspace = makeWorkspace()
+  try {
+    const state = {
+      ...makeState(workspace),
+      title: 'REMOTE_TOKEN 专项',
+      request: '处理 REMOTE_TOKEN。',
+    }
+    saveWorkflowState(state)
+    addTeamMemory(workspace, 'project', { text: `${'A'.repeat(400)} REMOTE_TOKEN ${'B'.repeat(400)}` }, NOW)
+    const slice = buildMemorySliceText(workspace, 'orchestrator')
+    assert.match(slice, /…AAAA/)
+    assert.match(slice, /REMOTE_TOKEN/)
+    assert.match(slice, /\{preview; full:[0-9a-f]+\}/)
+    assert.match(slice, /BBBB…/)
   } finally {
     rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }

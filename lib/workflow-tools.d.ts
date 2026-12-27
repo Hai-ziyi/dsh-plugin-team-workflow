@@ -16,6 +16,8 @@ export declare const PROTOCOL_SECTION_NAME = "team-workflow:protocol";
 export declare const PROTOCOL_ORDER = 2900;
 export declare const MEMORY_SECTION_NAME = "team-workflow:memory-slice";
 export declare const MEMORY_SLICE_ORDER = 50;
+export declare const MEMORY_CONTEXT_NAME = "team-workflow:memory-context";
+export declare const MEMORY_CONTEXT_ORDER = 60;
 export declare const HITL_MODES: readonly ["on", "off", "auto"];
 export type HitlMode = typeof HITL_MODES[number];
 export interface TeamWorkflowToolsConfig {
@@ -55,6 +57,7 @@ interface ToolDefinition {
 interface TeamHostContext {
     readonly tools: {
         register(tool: ToolDefinition): () => void;
+        execute?(input: any): Promise<any>;
     };
     readonly agents: {
         get(id: any): any | undefined;
@@ -75,6 +78,13 @@ interface TeamHostContext {
             readonly name: string;
             readonly order: number;
             readonly text: string | ((context?: any) => string);
+            readonly interpolate?: boolean;
+        }): () => void;
+        context?(context: {
+            readonly name: string;
+            readonly order: number;
+            readonly text: string | ((context?: any) => string);
+            readonly interpolate?: boolean;
         }): () => void;
     };
     readonly approval: {

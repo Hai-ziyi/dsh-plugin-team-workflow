@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { Config as ToolsConfig, MEMORY_SECTION_NAME, PROTOCOL_SECTION_NAME, apply } from '../lib/workflow-tools.js'
+import { Config as ToolsConfig, MEMORY_CONTEXT_NAME, MEMORY_SECTION_NAME, PROTOCOL_SECTION_NAME, apply } from '../lib/workflow-tools.js'
 
 const TASK_MD = [
   '# TASK.md — 示例任务',
@@ -40,11 +40,17 @@ function createHarness(workspace, options = {}) {
   const questionRequests = []
   const userAnswers = []
   const childSections = new Map()
+  const childContexts = new Map()
+  const mainContexts = []
   const approvalPolicy = { value: options.approvalPolicy }
   const mainCtx = {
     systemPrompt: {
       section(section) {
         sections.push(section)
+        return () => {}
+      },
+      context(section) {
+        mainContexts.push(section)
         return () => {}
       },
     },
@@ -63,6 +69,7 @@ function createHarness(workspace, options = {}) {
         tools.set(tool.name, tool)
         return () => {}
       },
+      execute: options.toolsExecute ?? (async () => { throw new Error('tools.execute not configured') }),
     },
     agents: { get(id) { return agents.get(id) }, list() { return [...agents.values()] } },
     subagents: {
@@ -120,6 +127,7 @@ function createHarness(workspace, options = {}) {
   }
   const addChild = (id, role, name) => {
     const ownSections = []
+    const ownContexts = []
     const childCtx = {
       marker: id,
       systemPrompt: {
@@ -127,10 +135,15 @@ function createHarness(workspace, options = {}) {
           ownSections.push(section)
           return () => {}
         },
+        context(section) {
+          ownContexts.push(section)
+          return () => {}
+        },
       },
       tools: { restrict() { return () => {} } },
     }
     childSections.set(id, ownSections)
+    childContexts.set(id, ownContexts)
     roleByCtx.set(childCtx, role)
     const child = {
       id,
@@ -141,7 +154,7 @@ function createHarness(workspace, options = {}) {
     agents.set(id, child)
     return child
   }
-  return { ctx, tools, listeners, sections, main, emit, call, addChild, approvalRequests, approvalOutcomes, questionRequests, userAnswers, childSections, setApprovalPolicy(next) { approvalPolicy.value = next } }
+  return { ctx, tools, listeners, sections, mainContexts, main, emit, call, addChild, approvalRequests, approvalOutcomes, questionRequests, userAnswers, childSections, childContexts, setApprovalPolicy(next) { approvalPolicy.value = next } }
 }
 
 async function reachReleaseGate(h, workspace, prefix) {
@@ -254,11 +267,15 @@ test('gate tools expose the full slow handoff loop, automatic Guardian verdict c
     assert.equal(revision.round, 2)
     assert.equal(revision.childReused, true)
     assert.equal(revision.action.tool, 'send_message')
+    assert.equal(revision.taskMode, 'delta')
     assert.equal(revision.action.arguments.agent, 'team-architect')
     assert.match(revision.action.arguments.message, /"verdict": "fail"/)
     assert.match(revision.action.arguments.message, /缺少失败的回归测试/)
-    assert.match(revision.action.arguments.message, /TASK\.md 全文/)
-    assert.match(revision.action.arguments.message, /实现一个最小修复/)
+    assert.match(revision.action.arguments.message, /本轮自动增量摘要/)
+    assert.match(revision.action.arguments.message, /TASK\.md 本轮增量/)
+    assert.doesNotMatch(revision.action.arguments.message, /--- BEGIN TASK\.md ---/)
+    // Default continuation is a compact delta, so the prior TASK.md full text is not resent.
+    assert.doesNotMatch(revision.action.arguments.message, /实现一个最小修复/)
 
     // A second Architect completion reaches Guardian again. The gate hands
     // back send_message to the SAME Guardian child (no new spawn) and an
@@ -418,12 +435,23 @@ test('role memory slice providers are registered on the Agent scope and read the
     const slice = own.find(section => section.name === MEMORY_SECTION_NAME)
     assert.ok(slice, 'architect agent did not get a memory slice section')
     assert.equal(typeof slice.text, 'function')
+    assert.equal(slice.interpolate, false)
     const text = slice.text()
-    assert.match(text, /项目记忆 \+ 团队共识/)
-    assert.match(text, /ARCH_PROJECT_SENTINEL/)
+    assert.match(text, /团队共识（静态）/)
     assert.match(text, /GUARD_REVIEW_SENTINEL/)
     assert.match(text, /RELEASE_SENTINEL/)
+    assert.doesNotMatch(text, /ARCH_PROJECT_SENTINEL/)
     assert.doesNotMatch(text, /团队记忆（项目级/)
+    const contexts = h.childContexts.get('child-memory-arch')
+    const context = contexts.find(section => section.name === MEMORY_CONTEXT_NAME)
+    assert.ok(context, 'architect agent did not get a dynamic memory context')
+    assert.equal(typeof context.text, 'function')
+    assert.equal(context.interpolate, false)
+    const dynamicText = context.text()
+    assert.match(dynamicText, /ARCH_PROJECT_SENTINEL/)
+    assert.match(dynamicText, /项目记忆/)
+    assert.doesNotMatch(dynamicText, /GUARD_REVIEW_SENTINEL/)
+    assert.doesNotMatch(dynamicText, /RELEASE_SENTINEL/)
   } finally {
     rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
@@ -877,6 +905,82 @@ test('hitl=auto without any readable policy fails closed into the normal approva
     assert.equal(nextCalls, 0)
     const status = await h.call('team_status', {})
     assert.equal(status.pendingApprovals.length, 1)
+  } finally {
+    rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+test('team_status compacts long completions and team_read_memory paginates and summarizes entries', async () => {
+  const workspace = mkdtempSync(join(tmpdir(), 'team-workflow-tools-test-'))
+  try {
+    const h = createHarness(workspace)
+    const longText = `LONG_TEXT_${'X'.repeat(500)}`
+    await h.call('team_add_memory', { layer: 'project', text: longText })
+    await h.call('team_add_memory', { layer: 'project', text: 'SHORT_ONE' })
+    await h.call('team_add_memory', { layer: 'project', text: 'SHORT_TWO' })
+    const page = await h.call('team_read_memory', { layer: 'project', limit: 2, offset: 0 })
+    assert.equal(page.paging.detail, 'summary')
+    assert.equal(page.paging.layers.project.total, 3)
+    assert.equal(page.paging.layers.project.returned, 2)
+    assert.equal(page.paging.layers.project.hasMore, true)
+    assert.equal(page.project[0].textTruncated, true)
+    assert.equal(page.project[0].text.endsWith('…'), true)
+    assert.equal(page.project[0].textChars, longText.length)
+    assert.equal(page.project[1].textTruncated, false)
+    const full = await h.call('team_read_memory', { layer: 'project', limit: 1, offset: 0, detail: 'full' })
+    assert.equal(full.paging.detail, 'full')
+    assert.equal(full.project[0].text, longText)
+    await assert.rejects(h.call('team_read_memory', { layer: 'project', limit: 0 }), /limit/)
+
+    await h.call('team_begin', {
+      title: 'compact status', request: '验证长完成摘要被截断。', change_type: 'small-bug',
+      confirmed_small_bug: true, local_only: true,
+    })
+    const coder = h.addChild('compact-coder', 'coder', 'team-coder')
+    h.emit('subagent/start', { parentSessionId: h.main.id, id: coder.id })
+    const completedText = `${'Y'.repeat(2000)}END`
+    h.emit('subagent/end', { parentSessionId: h.main.id, id: coder.id, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: completedText }] })
+    const status = await h.call('team_status', {})
+    assert.equal(status.status, 'completed')
+    assert.equal(status.lastCompletion.summaryTruncated, true)
+    assert.equal(status.lastCompletion.summaryChars, completedText.length)
+    assert.equal(status.lastCompletion.summary.length, 601)
+    assert.equal(status.lastCompletion.summary.endsWith('…'), true)
+    assert.doesNotMatch(status.lastCompletion.summary, /END/)
+  } finally {
+    rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+test('team_handoff dispatch executes the generated action via Host tools and returns no full prompt to the orchestrator', async () => {
+  const workspace = mkdtempSync(join(tmpdir(), 'team-workflow-tools-test-'))
+  try {
+    const captured = []
+    const h = createHarness(workspace, {
+      toolsExecute: async input => {
+        captured.push(input)
+        return { results: [{ result: { isError: false, content: [{ type: 'text', text: 'started subagent team-architect' }] } }] }
+      },
+    })
+    await h.call('team_begin', { title: 'dispatch 测试', request: '验证服务端委派。', change_type: 'new-feature' })
+    writeFileSync(join(workspace, 'TASK.md'), TASK_MD, 'utf8')
+    const result = await h.call('team_handoff', { dispatch: true })
+    assert.equal(result.dispatched, true)
+    assert.equal(result.dispatchedTool, 'architect')
+    assert.equal(result.target, 'team-architect')
+    assert.equal(result.dispatchResult.isError, false)
+    assert.equal(result.dispatchResult.summary, 'started subagent team-architect')
+    assert.equal(result.action, undefined)
+    assert.doesNotMatch(JSON.stringify(result), /TEAM WORKFLOW HANDOFF|TASK\.md 全文|这是本轮全部交接依据/)
+    assert.equal(captured.length, 1)
+    assert.equal(captured[0].calls[0].name, 'architect')
+    assert.equal(captured[0].agent, h.main)
+    const dispatchedArgs = JSON.parse(captured[0].calls[0].arguments)
+    assert.equal(dispatchedArgs.name, 'team-architect')
+    assert.match(dispatchedArgs.prompt, /\[TEAM WORKFLOW HANDOFF\]/)
+    assert.match(dispatchedArgs.prompt, /TASK\.md 全文/)
+    const status = await h.call('team_status', {})
+    assert.equal(status.handoffCount, 1)
   } finally {
     rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }

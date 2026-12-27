@@ -306,6 +306,25 @@ export function buildFastTaskBrief(state: WorkflowState): string {
   ].join('\n')
 }
 
+/** Compact delta used when an existing child is resumed without an explicit task_delta. */
+export function buildAutoTaskDelta(state: WorkflowState): string {
+  const lines = ['### 本轮自动增量摘要（续接复用）']
+  if (state.lastReview === null) {
+    lines.push('- 尚无上一步 Guardian 结论；请沿用本会话历史中的 TASK.md 与交接内容。')
+  } else {
+    lines.push(`上一步 Guardian ${state.lastReview.verdict}（${state.lastReview.phase} 第 ${state.lastReview.round} 轮）：${state.lastReview.summary}`)
+    if (state.lastReview.issues.length > 0) {
+      lines.push('待处理 issues：')
+      for (const issue of state.lastReview.issues) {
+        lines.push(`- [${issue.severity}] ${issue.section}: ${issue.comment}`)
+      }
+    }
+  }
+  if (state.lastError !== null) lines.push(`当前 gate lastError：${state.lastError}`)
+  lines.push('请基于本会话历史中已有的 TASK.md 继续；如 TASK.md 有修订，请直接读取工作区 TASK.md 获取最新全文。')
+  return lines.join('\n')
+}
+
 /** Validate and normalize the exact structured shape Guardian is asked to return. */
 export function normalizeGuardianReview(value: unknown): GuardianReview {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {

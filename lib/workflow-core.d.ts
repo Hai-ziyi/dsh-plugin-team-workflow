@@ -155,6 +155,8 @@ export declare function decideTriage(input: TriageInput): TriageDecision;
 export declare function createWorkflowState(input: CreateWorkflowInput): WorkflowState;
 /** Fast path has no Architect-created TASK.md; this brief is its explicit spec. */
 export declare function buildFastTaskBrief(state: WorkflowState): string;
+/** Compact delta used when an existing child is resumed without an explicit task_delta. */
+export declare function buildAutoTaskDelta(state: WorkflowState): string;
 /** Validate and normalize the exact structured shape Guardian is asked to return. */
 export declare function normalizeGuardianReview(value: unknown): GuardianReview;
 /**

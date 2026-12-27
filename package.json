@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-team-workflow",
-  "version": "0.9.1",
+  "version": "0.11.0",
   "private": true,
   "description": "A four-role team workflow for DeepSeek Harness: role presets, named delegation, bounded review loops, three-layer team memory and hard human-in-the-loop approval gates.",
   "type": "module",

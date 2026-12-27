@@ -1,6 +1,6 @@
 # dsh-plugin-team-workflow
 
-DeepSeek Harness（DSH）的四角色团队工作流插件。当前版本 **0.9.1**，兼容 DSH **0.4.0-rc.1**，四个阶段全部完成，并加入可配置 HITL 审批强度（`on` / `off` / `auto`）及 Plugins 图形化配置页、委派/续接硬 gate、完成后审批、记忆切片相关性排序/预算、跨进程文件锁、记忆语义、任务隔离与凭据脱敏加固。
+DeepSeek Harness（DSH）的四角色团队工作流插件。当前版本 **0.11.0**，兼容 DSH **0.4.0-rc.1**，四个阶段全部完成，并加入可配置 HITL 审批强度（`on` / `off` / `auto`）及 Plugins 图形化配置页、委派/续接硬 gate、完成后审批、静态共识 section / 动态记忆 runtime-context 拆分、token-aware 摘要记忆切片/相关性排序、自动 delta 续接、服务端 dispatch 委派、分页读取、跨进程文件锁、记忆语义、任务隔离与凭据脱敏加固。
 
 ## 当前能力
 
@@ -28,7 +28,7 @@ DeepSeek Harness（DSH）的四角色团队工作流插件。当前版本 **0.9.
 **自动沉淀触发点**（由插件在状态转换 / 事件中写入，不依赖模型自觉）：
 
 | 触发 | 自动写入 |
-|---|---|
+|---|---|---|
 | 方案通过（plan Guardian pass） | 项目记忆“方案通过”+ 摘要 + TASK.md 版本；工作流快照推进 |
 | 终审通过（implementation Guardian pass） | 项目记忆“终审通过”+ 摘要 + TASK.md 版本 |
 | 用户拍板（`team_ask_user` 回答、`team_request_approval` 结果） | 项目记忆“用户拍板 / 用户批准/拒绝”+ 工作流快照 `lastDecision` |
@@ -36,15 +36,15 @@ DeepSeek Harness（DSH）的四角色团队工作流插件。当前版本 **0.9.
 
 **防膨胀**：条目有 `createdAt` / `updatedAt` / `seenCount` / `source` / `tags`；相同文本按归一化指纹去重（更新而非追加）；每层最多 **64** 条、单条最多 **2400** 字符，每次写入执行 compaction 淘汰最旧条目并记录 `stats.pruned` / `lastCompactedAt`。
 
-**按角色切片注入**（动态系统提示词 section，只加载允许的层）：
+**按角色切片注入**（静态共识走 system-prompt section `team-workflow:memory-slice`，项目事实/工作流状态走 runtime context `team-workflow:memory-context`，只加载允许的层）：
 
-| 角色 | 注入的记忆切片 |
+| 角色 | 静态 section（团队共识） | 动态 runtime context |
 |---|---|
-| Architect | 项目记忆 + 全部团队共识 |
-| Guardian | 仅共识 `review` + 工作流中的上次审查结论 / TASK.md 版本 |
-| Coder | 仅共识 `implementation` + 工作流 TASK.md 版本 / 待办（TASK.md 全文或增量另由 `team_handoff` 显式注入） |
-| Ops | 仅共识 `release` + `tokens`（发布规范 + 令牌位置约定） |
-| 主 Agent（新会话） | 项目记忆 + 最近工作流状态（`team-workflow:memory-slice`，新会话首次请求前即可用） |
+| Architect | 全部团队共识 | 项目记忆（摘要） |
+| Guardian | 仅 `review` 审查标准 | 工作流上次审查结论 / TASK.md 版本 |
+| Coder | 仅 `implementation` 实施约定 | TASK.md 版本 / 待办（TASK.md 全文或增量另由 `team_handoff` 显式注入） |
+| Ops | 仅 `release` + `tokens` | 无 |
+| 主 Agent（新会话） | 空（避免重复） | 项目记忆 + 最近工作流状态 |
 
 `team_read_memory` 可按层 / 关键词读取，`team_add_memory` 可手工补充。所有切片是 scope 内 Agent 的 provider 函数在每次请求时读取同一项目文件，因此新会话开局自动看到项目背景和工作流状态。
 
@@ -80,7 +80,7 @@ DeepSeek Harness（DSH）的四角色团队工作流插件。当前版本 **0.9.
 - 工作区根目录 `AGENTS.md`（主 Agent 与角色自动读取）固化：小 bug 快路径、其余慢路径；未通过 Guardian 终审 pass 不得 commit/tag/push/发布；产物与审查历史只追加不覆盖；对外发布先取得一次性明确批准；令牌只记位置不记值。
 - `tools/pre-execute` 同时强制 **终审 pass 门槛**：`git commit` / `git tag` 在实施阶段 Guardian 终审 pass 之前返回 `TEAM_WORKFLOW_PASS_REQUIRED`；`git push` / 发布同样先检查终审 pass，再走一次性 approval。不存在“用一次批准绕过未通过审查”的路径。
 - 历史目录 `.dsh/team-workflow/history/<workflow-id>/`：每轮 Guardian 审查追加 `TASK-<序号>-<phase>-r<round>.md` 与 `review-<序号>-<phase>-r<round>.json`；使用 `flag: 'wx'` 独占创建，重复保存不覆盖旧轮次。主 TASK.md 可继续修订，但每轮快照不可变。
-- 打包产物为 `dist/dsh-plugin-team-workflow-0.9.1.tgz`（`pnpm pack`）；tarball 只含运行时代码/资产/测试夹具/说明，不含 `node_modules`、`~/.dsh` 或本机绝对路径。运行时 `dependencies` 为空，`devDependencies` 只用于构建与测试，安装为 tarball 依赖时不会安装 devDependencies。
+- 打包产物为 `dist/dsh-plugin-team-workflow-0.11.0.tgz`（`pnpm pack`）；tarball 只含运行时代码/资产/测试夹具/说明，不含 `node_modules`、`~/.dsh` 或本机绝对路径。运行时 `dependencies` 为空，`devDependencies` 只用于构建与测试，安装为 tarball 依赖时不会安装 devDependencies。
 
 ### 版本 0.5.0 的修复与加固
 
@@ -143,6 +143,28 @@ DeepSeek Harness（DSH）的四角色团队工作流插件。当前版本 **0.9.
 - 按 DSH 升级指南 `v0.4.0-alpha.1` / `v0.4.0-alpha.2` / `v0.4.0-alpha.3` 核对本插件使用面：插件不引用 `agentCarrier`、`agentLoop.create`、`ctx.timer`、`parentAgentOptionsForDelegation`、`workspace/follow`、`session/search`、`ctx.forge`、`agent/request-error` 或 `dsh-llm/types`；无用 `ctx.on(..., boolean)` prepend 简写；未使用 PTC/Computer Use/Forge/Auxiliary model/Workspace Files/Session Search/Transcript width 等变更面。此次修复为声明范围过窄（stale declaration），未发现需要迁移的运行时 API。
 - 重新加载、测试、打包并 live 验证于 DSH 0.4.0-rc.1。
 
+### 版本 0.10.0：记忆切片与 token 开销优化
+
+- **Token-aware 摘要切片**：每个分组从“24 条 / 6000 字符全文”改为“最多 24 条 / 约 1200 tokens 的摘要”。CJK/全角字符按 1 token、ASCII 按 4 字符/token 估算；每条在 system prompt 中最多显示 220 字符预览，超长条目附 `{preview; full:<id>}`，完整内容仍在 `.dsh/team-workflow/memory.json`，可用 `team_read_memory` 读取。相关性排序、时间顺序输出和 24 条上限保留。
+- **现有 child 续接默认 delta**：`team_handoff` 未显式传 `task_mode` 且该角色已有 child 时，自动使用 `delta`，并从最近 Guardian 结论/issues/lastError 生成紧凑的“本轮自动增量摘要”，不再重复发送整份 TASK.md；首次 spawn 仍强制/默认 `full`。显式 `task_mode` 与 `task_delta` 行为保留。
+- **压缩 `team_status`**：`lastCompletion.summary` 仅返回前 600 字符（`summaryTruncated`、`summaryChars` 标注）；`lastReview.summary` 保留前 1200 字符并标注截断。完整状态仍保存在 session state 文件。
+- **`team_read_memory` 分页/摘要**：新增 `limit`（默认 20，1–100）、`offset`（默认 0）、`detail`（`summary` 默认，240 字符截断；`full` 全文）；返回 `paging.layers.{project,consensus}` 的 `returned/total/hasMore`，避免一次性把全部记忆灌入主上下文。
+- 测试增至 60 个，新增 token 预算/摘要预览、自动 delta 续接、`team_status` 截断、`team_read_memory` 分页与摘要用例。
+
+### 版本 0.11.0：静态/动态记忆拆分与服务端 dispatch 委派
+
+- **静态共识 section + 动态记忆 runtime context**：
+  - 稳定的团队共识（Architect 全部共识、Guardian 审查标准、Coder 实施约定、Ops 发布/令牌约定）继续通过 `systemPrompt.section`（`team-workflow:memory-slice`，order 50，`interpolate:false`）注入；
+  - 项目记忆、workflow snapshot、Guardian 上次结论、Coder TASK.md 状态改由 `systemPrompt.context`（`team-workflow:memory-context`，order 60，`interpolate:false`）注入，作为 sourced user-role runtime context；DSH 0.4.0-rc.1 的 `PromptPresentation.contexts` 携带该文本，不修改 system prompt 前缀；
+  - Orchestrator 静态 section 为空，只注册动态 project + workflow context。
+  - 解析到既有 `buildMemorySliceText` 仍保留为合并文本 API，用于兼容/测试；运行时改用 `buildMemoryStaticSection` + `buildMemoryDynamicContext`。
+- **Extractive memory preview**：长条目超过 220 字符时，不再机械截取开头，而是在首个与当前 workflow 查询 token 命中的位置向前 60 字符取 220 字符窗口；无命中时仍取开头，并附 `{preview; full:<id>}`。
+- **服务端 dispatch 委派（可选，`team_handoff({dispatch:true})`）**：
+  - 插件在 `team_handoff` 内通过宿主 `ctx.tools.execute` 执行生成的 `action.tool`（带标准 tool-call id、完整 action.arguments），并只返回紧凑的 `dispatched/dispatchedTool/target/dispatchResult/nextStep`，**不把完整 TASK.md prompt 返回主 Agent 上下文**；
+  - 内部执行仍经过 `tools/pre-execute` 的 role/prompt-hash/一次性 handoff 硬 gate，保持安全边界；
+  - 默认 `dispatch:false` 保持旧行为并返回 `action`；缺少 `tools.execute` 的服务/测试可继续旧路径；协议文本推荐新会话默认 `team_handoff({ dispatch: true })`。
+- 测试增至 63 个，新增 static/dynamic 拆分、相关性窗口预览、dispatch 调用与无 prompt 泄漏断言；live 验证脚本用真实 `team_handoff({dispatch:true})` 委派 Architect，校验无 prompt 泄漏并继续走完记忆/角色/HITL 流程。
+
 ## 文件结构
 
 | 路径 | 作用 |
@@ -187,7 +209,7 @@ pnpm run build
 pnpm pack --pack-destination dist
 ```
 
-得到 `dist/dsh-plugin-team-workflow-0.9.1.tgz`；将它复制到另一台机器后，在 DSH **Plugins → Add plugin** 选择该 tarball（或通过 `dsh plugin --profile <profile> add <tgz 路径>`）。本机已用**相同的 tarball 安装到隔离 profile** 做等价验证（见下方分发验证），tarball 内无 `node_modules`、无本机绝对路径、无 profile 状态文件。
+得到 `dist/dsh-plugin-team-workflow-0.11.0.tgz`；将它复制到另一台机器后，在 DSH **Plugins → Add plugin** 选择该 tarball（或通过 `dsh plugin --profile <profile> add <tgz 路径>`）。本机已用**相同的 tarball 安装到隔离 profile** 做等价验证（见下方分发验证），tarball 内无 `node_modules`、无本机绝对路径、无 profile 状态文件。
 
 ### HITL 审批强度（on / off / auto）与把 approval 预设切到 ask
 
@@ -208,8 +230,8 @@ pnpm pack --pack-destination dist
 主 Agent 流程：
 
 1. 任务开始先 `team_begin(...)`；它自动采集项目背景/技术栈/目录结构、默认共识和 workflow snapshot。普通问答无需启用。
-2. 每次动作前看 `team_status` 的 `nextRole`、`pendingApprovals`、`lastError`；按 `team_handoff` 返回的 `action` 原样委派。
-3. 新会话开局 system prompt 已包含 `team-workflow:memory-slice`（项目记忆 + 最近工作流状态）；需要细节用 `team_read_memory`。
+2. 每次动作前看 `team_status` 的 `nextRole`、`pendingApprovals`、`lastError`；默认调用 `team_handoff({ dispatch: true })` 让插件内部执行委派并只返回紧凑结果；若返回 `action` 则原样调用。
+3. 新会话开局已通过静态 `team-workflow:memory-slice` + 动态 `team-workflow:memory-context` 获得团队共识、项目记忆和最近工作流状态；需要细节用 `team_read_memory`（支持分页和摘要/全文）。
 4. 遇到 shell 命令被 `TEAM_HITL_APPROVAL_REQUIRED` 拦截时，不重试；调用 `team_request_approval({approval_id})` 等用户决定。批准后再次 `team_handoff`，把同一角色重试精确命令；拒绝则停止上报。
 5. 真歧义用 `team_ask_user` 提问并等待；用户回答会自动写入记忆。
 
@@ -222,7 +244,7 @@ pnpm run typecheck
 pnpm test
 ```
 
-本次结果：**58 / 58 测试通过**；build / typecheck 通过。
+本次结果：**63 / 63 测试通过**；build / typecheck 通过。
 
 隔离 base-only profile 的 `verify-phase3.mjs`（已有 `test/results/phase3-live-verification.json`）结果：
 
@@ -235,7 +257,7 @@ pnpm test
 
 完整结果：[test/results/phase3-live-verification.json](<C:/Users/Administrator/Documents/deepseek-harness/default-workspace/dsh-plugin-team-workflow/test/results/phase3-live-verification.json>)。
 
-**分发等价验证**：`pnpm pack` 生成的 `dist/dsh-plugin-team-workflow-0.9.1.tgz` 经 `tar -tzf` 检查包含 `lib/`、`src/`、`client.js`、`cordis.patch.yml`、`locale/`、`icon.svg`、README、测试和 scripts，**不含 `node_modules`、`.dsh/` 状态或本机绝对路径**。在隔离 profile 中用 `"dsh-plugin-team-workflow": "file:./dsh-plugin-team-workflow-0.9.1.tgz"` 安装（pnpm 提取出的真实包副本，非 workspace link），再完整运行本 README 描述的 `verify-phase3.mjs`，全部通过；结果为 [test/results/phase9_1-distribution-live-verification.json](<C:/Users/Administrator/Documents/deepseek-harness/default-workspace/dsh-plugin-team-workflow/test/results/phase9_1-distribution-live-verification.json>)。`verify-phase3.mjs` 的慢路径会先放一个陈旧的根 `TASK.md` 哨兵，确认它被 baseline 判定忽略，再写新 TASK；同时继续验证终审 pass 门槛（`beforeFinalPass.reason=TEAM_WORKFLOW_PASS_REQUIRED`、fake shell 执行 0 次）。
+**分发等价验证**：`pnpm pack` 生成的 `dist/dsh-plugin-team-workflow-0.11.0.tgz` 经 `tar -tzf` 检查包含 `lib/`、`src/`、`client.js`、`cordis.patch.yml`、`locale/`、`icon.svg`、README、测试和 scripts，**不含 `node_modules`、`.dsh/` 状态或本机绝对路径**。在隔离 profile 中用 `"dsh-plugin-team-workflow": "file:./dsh-plugin-team-workflow-0.11.0.tgz"` 安装（pnpm 提取出的真实包副本，非 workspace link），再完整运行本 README 描述的 `verify-phase3.mjs`，全部通过；结果为 [test/results/phase11-distribution-live-verification.json](<C:/Users/Administrator/Documents/deepseek-harness/default-workspace/dsh-plugin-team-workflow/test/results/phase11-distribution-live-verification.json>)。`verify-phase3.mjs` 的慢路径会先放一个陈旧的根 `TASK.md` 哨兵，确认它被 baseline 判定忽略，再写新 TASK；同时继续验证终审 pass 门槛（`beforeFinalPass.reason=TEAM_WORKFLOW_PASS_REQUIRED`、fake shell 执行 0 次）以及 `dispatch:true` 服务端委派无 prompt 泄漏。
 
 CUA 截图级视觉检查仍因应用授权超时未做；界面可见性由运行中的 `plugin_manager` active 行、当前主会话收到的新工具 schema / 阶段 3 协议、实际工具调用和上述运行时证据证明。
 
@@ -267,5 +289,5 @@ CUA 截图级视觉检查仍因应用授权超时未做；界面可见性由运�
 - **当前记忆的 compaction 是项目文件条目级**：每层 64 条、单条 2400 字符、去重和淘汰最旧；不是 DSH 对话 context compaction 的替代品。工作流快照只保留最近一个，新会话可读到它但不能自动继续旧 gate 轮次（需新 team_begin）。
 - **命名委派与 `send_message` 均已加硬 gate**：`architect/guardian/coder/ops` 和 `send_message` 都强制匹配当前 phase/round 的唯一、未消费 handoff；`send_message` 校验目标 child 与消息摘要。仅在没有 active workflow 的普通对话中直接 `send_message` 不受影响。
 - **并发锁已覆盖 memory.json / approvals.json 的读改写**，但每个 main session 的 state 文件仍是按 session 独立原子写；同一 session 被多个独立进程同时驱动不在保证范围内。锁采用 30 秒陈旧回收，持有锁超过 30 秒的长操作未设计。
-- **记忆切片已加数量/字符预算与词法相关性排序**：每组保留 24 条约 6000 字符，优先匹配当前 workflow 的标题/审查/待办/用户决策 token；仍没有向量语义检索或自动摘要，同义改写或未被词法命中的旧条目可能被省略（完整存储仍可用 `team_read_memory` 查询）。
+- **记忆切片已加数量/token 预算、摘要预览与词法相关性排序**：每组最多 24 条约 1200 tokens 的摘要（单条预览 220 字符），优先匹配当前 workflow 的标题/审查/待办/用户决策 token；仍没有向量语义检索或自动摘要，同义改写或未被词法命中的旧条目可能被省略（完整存储仍可用 `team_read_memory` 分页/全文查询）。
 - **命名和路由依赖标准主预设**：复用 Guardian 需要主预设自带 `send_message`；默认模型目录只有 `deepseek-flash` / `deepseek-v4-pro`。

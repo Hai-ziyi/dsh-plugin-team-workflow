@@ -126,5 +126,17 @@ export type MemorySliceAudience = TeamRoleId | 'orchestrator';
  * facts and the latest workflow snapshot for new-session recovery.
  */
 export declare function buildMemorySliceText(workspace: string, audience: MemorySliceAudience): string;
+/**
+ * Stable system-prompt part: only team consensus that rarely changes.
+ * Workflow state and episodic project memory are separate runtime contexts so
+ * the system prompt prefix stays stable across workflow transitions.
+ */
+export declare function buildMemoryStaticSection(workspace: string, audience: MemorySliceAudience): string;
+/**
+ * Volatile runtime context: project facts, workflow snapshot and per-role
+ * task state. DSH appends context as sourced user-role snapshots instead of
+ * mutating the system prompt prefix.
+ */
+export declare function buildMemoryDynamicContext(workspace: string, audience: MemorySliceAudience): string;
 /** Human-readable memory summary for the read-memory tool. */
 export declare function readTeamMemory(workspace: string, layer: 'project' | 'consensus' | 'workflow' | 'all', query?: string): Record<string, unknown>;

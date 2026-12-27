@@ -20,6 +20,7 @@ import {
   TeamWorkflowError,
   actionTargetName,
   assertHandoffAllowed,
+  buildAutoTaskDelta,
   buildDelegationAction,
   buildFastTaskBrief,
   composeHandoffPrompt,
@@ -44,7 +45,8 @@ import {
   CONSENSUS_CATEGORIES,
   addTeamMemory,
   bootstrapTeamMemory,
-  buildMemorySliceText,
+  buildMemoryDynamicContext,
+  buildMemoryStaticSection,
   loadTeamMemory,
   readTeamMemory,
   recordUserDecision,
@@ -71,6 +73,8 @@ export const PROTOCOL_SECTION_NAME = 'team-workflow:protocol'
 export const PROTOCOL_ORDER = 2900
 export const MEMORY_SECTION_NAME = 'team-workflow:memory-slice'
 export const MEMORY_SLICE_ORDER = 50
+export const MEMORY_CONTEXT_NAME = 'team-workflow:memory-context'
+export const MEMORY_CONTEXT_ORDER = 60
 
 export const HITL_MODES = ['on', 'off', 'auto'] as const
 export type HitlMode = typeof HITL_MODES[number]
@@ -127,7 +131,10 @@ interface ToolDefinition {
 }
 
 interface TeamHostContext {
-  readonly tools: { register(tool: ToolDefinition): () => void }
+  readonly tools: {
+    register(tool: ToolDefinition): () => void
+    execute?(input: any): Promise<any>
+  }
   readonly agents: { get(id: any): any | undefined; list(): any[] }
   readonly subagents: {
     namesOf(agent: any): { readonly self: string; readonly parent?: string }
@@ -135,7 +142,8 @@ interface TeamHostContext {
   }
   readonly agentPresets: { composedPreset(ctx: any): string | undefined }
   readonly systemPrompt: {
-    section(section: { readonly name: string; readonly order: number; readonly text: string | ((context?: any) => string) }): () => void
+    section(section: { readonly name: string; readonly order: number; readonly text: string | ((context?: any) => string); readonly interpolate?: boolean }): () => void
+    context?(context: { readonly name: string; readonly order: number; readonly text: string | ((context?: any) => string); readonly interpolate?: boolean }): () => void
   }
   readonly approval: {
     request(request: any): Promise<'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'>
@@ -159,7 +167,7 @@ export const PROTOCOL_TEXT = [
   '可用工具：',
   '- 委派：architect（方案）、guardian（只读审查）、coder（实施）、ops（发布准备）。子代理看不到本会话历史，所以每次交接都必须先调用 team_handoff 生成提示词，再原样使用它返回的 action；禁止手写省略背景的提示词，禁止跳过 gate。',
   '- gate：team_begin、team_status、team_handoff、team_record_review、team_escalate、team_ask_user、team_request_approval。',
-  '- 团队记忆：team_read_memory、team_add_memory。项目记忆 / 工作流状态 / 团队共识由插件持久化到工作区 .dsh/team-workflow/；新会话会自动在 system prompt 读到项目记忆和最近工作流状态。',
+  '- 团队记忆：team_read_memory、team_add_memory。项目记忆 / 工作流状态 / 团队共识由插件持久化到工作区 .dsh/team-workflow/；静态团队共识在 system prompt，动态项目记忆/工作流状态在 runtime context，新会话自动恢复。',
   '',
   '启动与分流（每个需要执行的任务先调用 team_begin）：',
   '1. team_begin({ title, request, change_type, confirmed_small_bug, local_only, background })。',
@@ -167,8 +175,8 @@ export const PROTOCOL_TEXT = [
   '',
   '每次委派：',
   '1. 先看 team_status 或 team_begin 返回的 nextRole、status 和 pendingApprovals。',
-  '2. 调用 team_handoff（role 可省略，默认使用当前 gate 允许的 nextRole）。它会校验 gate、注入 TASK.md 全文或增量、上一步 Guardian 的结构化结论和背景，并返回 action。',
-  '3. 原样调用 action.tool，传入 action.arguments；不要改写 prompt、name 或目标。如果 action.tool 是 send_message，说明该角色已有子代理，必须把续接消息送回同一个子代理。尤其是 Guardian：所有轮次都复用同一子代理，绝不可再次调用 guardian 另起一个。',
+  '2. 默认调用 team_handoff({ dispatch: true })（role 可省略，默认使用当前 gate 允许的 nextRole）。它会校验 gate、注入 TASK.md 全文/增量、上一步 Guardian 的结构化结论和背景，并在插件内部执行委派，只返回紧凑的 dispatch 结果；完整 prompt 不会进入主 Agent 上下文。',
+  '3. 如果 team_handoff 返回的是 action（dispatch=false 或兼容调用），必须原样调用 action.tool，传入 action.arguments，不改写 prompt、name 或目标。如果 action.tool 是 send_message，说明该角色已有子代理，必须把续接消息送回同一个子代理。Guardian 所有轮次都复用同一子代理，绝不可再次调用 guardian 另起一个。',
   '4. 子代理完成后等待完成通知；gate 会自动记录结果并更新状态。然后再次调用 team_handoff 获取下一步。',
   '',
   '循环与停止：',
@@ -184,7 +192,7 @@ export const PROTOCOL_TEXT = [
   '- approval 被回答为 cancelled/unavailable 时仍未批准，可重新请求；approval policy=never 时会被确定性拒绝，不要绕过。',
   '- 真歧义用 team_ask_user（阻塞式 ask），返回前不继续做决定；不要用 Ops 人设的软确认替代上述硬节点。',
   '- 记忆沉淀是自动的：团队启动会固化项目背景/技术栈/目录结构与默认共识；方案通过、终审通过、用户拍板、发布流程完成时由插件事件自动写入带时间戳、去重并 compaction 的项目记忆与工作流快照；无需你手工写“记住”。需要人工补充共识或事实时用 team_add_memory（绝不写令牌值，只写位置引用）。',
-  '- 角色记忆切片由 system prompt 按角色自动注入：Architect=项目记忆+全部共识；Guardian=审查标准+上次结论；Coder=实施约定+TASK.md 状态；Ops=发布规范+令牌位置约定。子代理看不到本会话历史，仍然只使用传给它的切片和 team_handoff 内容。',
+  '- 角色记忆按作用域注入：稳定的团队共识进入静态 system prompt section；项目记忆与工作流状态进入 `systemPrompt.context` 动态上下文（Architect=项目记忆+全部共识；Guardian=审查标准+上次结论；Coder=实施约定+TASK.md 状态；Ops=发布规范+令牌位置约定）。子代理看不到本会话历史，仍然只使用传给它的静态/动态记忆和 team_handoff 内容。',
 ].join('\n')
 
 function logProblem(ctx: TeamHostContext, label: string, error: unknown): void {
@@ -269,13 +277,30 @@ function approvalStateFor(agent: any) {
   }
 }
 
+function compactWorkflowSummary(summary: ReturnType<typeof summarizeWorkflow>) {
+  const compact: any = { ...summary }
+  const clip = (text: unknown, max: number) => {
+    if (typeof text !== 'string') return { text: '', truncated: false, chars: 0 }
+    return { text: text.length > max ? `${text.slice(0, max)}…` : text, truncated: text.length > max, chars: text.length }
+  }
+  if (compact.lastCompletion !== null && compact.lastCompletion !== undefined) {
+    const clipped = clip(compact.lastCompletion.summary, 600)
+    compact.lastCompletion = { ...compact.lastCompletion, summary: clipped.text, summaryTruncated: clipped.truncated, summaryChars: clipped.chars }
+  }
+  if (compact.lastReview !== null && compact.lastReview !== undefined) {
+    const clipped = clip(compact.lastReview.summary, 1200)
+    compact.lastReview = { ...compact.lastReview, summary: clipped.text, summaryTruncated: clipped.truncated, summaryChars: clipped.chars }
+  }
+  return compact
+}
+
 function statusPayload(state: WorkflowState, agent: any) {
   const approvals = approvalStateFor(agent)
   return {
     ok: true,
     active: state.status === 'active',
     stateFile: stateFileFor(agent, state),
-    ...summarizeWorkflow(state),
+    ...compactWorkflowSummary(summarizeWorkflow(state)),
     ...approvals,
     nextStep: approvals.pendingApprovals.length > 0
       ? `Approval required before continuing. Call team_request_approval with approval_id="${approvals.pendingApprovals[0]!.id}". The blocked action has not executed.`
@@ -422,15 +447,16 @@ function buildGateTools(ctx: TeamHostContext, getHitl: () => HitlMode): ToolDefi
 
   const handoff = tool(
     'team_handoff',
-    'Gate-checked handoff builder. Defaults to the one role the gate allows next. Returns an explicit self-contained prompt containing the full TASK.md or an allowed delta, the previous Guardian structured verdict and the role background, plus the exact action (delegate tool or send_message). Always use the returned action verbatim instead of writing your own delegation prompt. Reuses the same child for later rounds (Guardian must be reused).',
+    'Gate-checked handoff builder. Defaults to the one role the gate allows next. Returns an explicit self-contained prompt containing the full TASK.md or an allowed delta, the previous Guardian structured verdict and the role background, plus the exact action (delegate tool or send_message). Set dispatch=true to have the plugin execute that action in-process through the Host tool registry and return only a compact dispatch result, keeping the full prompt out of the orchestrator context. Always use a returned action verbatim instead of writing your own delegation prompt. Reuses the same child for later rounds (Guardian must be reused).',
     {
       type: 'object',
       additionalProperties: false,
       properties: {
         role: { type: 'string', enum: [...TEAM_ROLE_IDS], description: 'Optional explicit role. It must equal the gate nextRole or the call is rejected.' },
-        task_mode: { type: 'string', enum: ['full', 'delta'], description: 'full embeds the current TASK.md (default, required for a new child). delta embeds task_delta and is allowed only when reusing an existing child.' },
+        task_mode: { type: 'string', enum: ['full', 'delta'], description: 'full embeds the current TASK.md (default and required for a new child). delta embeds task_delta and is allowed when reusing an existing child; when omitted for an existing child, defaults to delta with an auto-generated summary.' },
         task_delta: { type: 'string', description: 'The TASK.md increment/change summary for a delta handoff to an existing child.' },
         background: { type: 'string', description: 'Additional background for this round (appended to the workflow background).' },
+        dispatch: { type: 'boolean', description: 'When true, execute the generated delegation action in-process via the Host tools registry and return only a compact dispatch result (the full handoff prompt never enters the orchestrator context). Default false returns action for the caller to invoke unchanged.' },
       },
     },
     async (args, exec) => {
@@ -449,13 +475,17 @@ function buildGateTools(ctx: TeamHostContext, getHitl: () => HitlMode): ToolDefi
       if (role === null) throw new TeamWorkflowError('team_handoff: the gate has no nextRole.', 'ROLE_NOT_ALLOWED')
       assertHandoffAllowed(state, role)
 
+      const existing = findRoleChild(state, role)
       const taskModeRaw = raw.task_mode
-      const taskMode = taskModeRaw === undefined || taskModeRaw === null ? 'full' : taskModeRaw
+      const taskMode = taskModeRaw === undefined || taskModeRaw === null
+        ? (existing !== undefined ? 'delta' : 'full')
+        : taskModeRaw
       if (taskMode !== 'full' && taskMode !== 'delta') {
         throw new TeamWorkflowError('team_handoff: task_mode must be full or delta.', 'INVALID_HANDOFF')
       }
-      const taskDelta = optionalString(raw, 'task_delta', 'team_handoff')
+      let taskDelta = optionalString(raw, 'task_delta', 'team_handoff')
       const extraBackground = optionalString(raw, 'background', 'team_handoff')
+      const dispatch = optionalBoolean(raw, 'dispatch', 'team_handoff') ?? false
       const bypassApproval = hitlGateBypassed(getHitl(), ctx, agent)
       const waitingApprovals = bypassApproval ? [] : pendingApprovalActions(state.workspace, agent.id)
       if (waitingApprovals.length > 0) {
@@ -468,12 +498,14 @@ function buildGateTools(ctx: TeamHostContext, getHitl: () => HitlMode): ToolDefi
       const combinedBackground = [extraBackground?.trim(), approvedContext]
         .filter((part): part is string => part !== undefined && part !== '')
         .join('\n\n')
-      const existing = findRoleChild(state, role)
       if (taskMode === 'delta' && existing === undefined) {
         throw new TeamWorkflowError('team_handoff: task_mode=delta is only allowed when reusing an existing child. Use task_mode=full for the first handoff.', 'INVALID_HANDOFF')
       }
       if (taskMode === 'delta' && (taskDelta === undefined || taskDelta.trim() === '')) {
-        throw new TeamWorkflowError('team_handoff: task_mode=delta requires a non-empty task_delta.', 'INVALID_HANDOFF')
+        // Existing-child continuation defaults to a compact delta. If the main
+        // Agent did not write one, synthesize it from the last Guardian verdict
+        // and gate error instead of resending a full TASK.md.
+        taskDelta = buildAutoTaskDelta(state)
       }
 
       const taskFile = join(state.workspace, 'TASK.md')
@@ -527,6 +559,50 @@ function buildGateTools(ctx: TeamHostContext, getHitl: () => HitlMode): ToolDefi
         updatedAt: now,
       }
       saveWorkflowState(next)
+      if (dispatch) {
+        if (typeof ctx.tools.execute !== 'function') {
+          throw new TeamWorkflowError('team_handoff: dispatch requires the Host tools.execute service; use dispatch=false and invoke action.tool directly.', 'INVALID_ARGS')
+        }
+        let batch: any
+        try {
+          batch = await ctx.tools.execute({
+            calls: [{
+              type: 'tool-call',
+              id: `team-handoff-${randomUUID()}`,
+              name: action.tool,
+              arguments: JSON.stringify(action.arguments),
+            }],
+            agent,
+            signal: exec.signal,
+          })
+        } catch (error) {
+          throw new TeamWorkflowError(`team_handoff: dispatched ${action.tool} failed: ${error instanceof Error ? error.message : String(error)}`, 'DISPATCH_FAILED')
+        }
+        const result = batch?.results?.[0]?.result
+        const isError = result === undefined || result?.isError === true
+        const summary = (result?.content ?? [])
+          .map((block: any) => block?.type === 'text' ? String(block.text ?? '') : '')
+          .join('')
+          .slice(0, 800)
+        return {
+          ok: !isError,
+          workflowId: state.workflowId,
+          role,
+          mode: state.mode,
+          phase: state.phase,
+          round: state.round,
+          roundLimit: state.maxRoundsPerPhase,
+          taskMode,
+          childReused: existing !== undefined,
+          dispatched: true,
+          dispatchedTool: action.tool,
+          target: record.targetName,
+          dispatchResult: { isError, summary },
+          nextStep: isError
+            ? 'The delegated action returned an error; inspect dispatchResult and team_status, then call team_handoff again.'
+            : 'The child delegation was dispatched in-process. Wait for the child completion notice, then call team_handoff again. Do not resend a custom prompt.',
+        }
+      }
       return {
         ok: true,
         workflowId: state.workflowId,
@@ -615,13 +691,16 @@ function buildGateTools(ctx: TeamHostContext, getHitl: () => HitlMode): ToolDefi
 
   const readMemory = tool(
     'team_read_memory',
-    'Read project team memory: layer project (background/stack/structure/decisions), consensus (review/implementation/release/token-location norms), workflow (latest workflow snapshot), or all. Optional query filters entries by text/tags. New sessions already receive project memory and the latest workflow state in their system prompt; use this tool when you need the full details.',
+    'Read project team memory: layer project (background/stack/structure/decisions), consensus (review/implementation/release/token-location norms), workflow (latest workflow snapshot), or all. Optional query filters entries by text/tags. Results are paginated (default 20) and summarized (default detail=summary); use detail=full and offset for the complete entry. New sessions already receive a compact memory slice and the latest workflow state in their system prompt.',
     {
       type: 'object',
       additionalProperties: false,
       properties: {
         layer: { type: 'string', enum: ['project', 'consensus', 'workflow', 'all'] },
         query: { type: 'string' },
+        limit: { type: 'number', description: 'Maximum entries returned per layer (1-100, default 20).' },
+        offset: { type: 'number', description: 'Zero-based entry offset for pagination (default 0).' },
+        detail: { type: 'string', enum: ['summary', 'full'], description: 'summary (default) clips each entry to 240 chars; full returns complete text.' },
       },
     },
     async (args, exec) => {
@@ -631,8 +710,35 @@ function buildGateTools(ctx: TeamHostContext, getHitl: () => HitlMode): ToolDefi
         throw new TeamWorkflowError('team_read_memory: layer must be project, consensus, workflow or all.', 'INVALID_ARGS')
       }
       const query = optionalString(raw, 'query', 'team_read_memory')
+      const limit = raw.limit === undefined ? 20 : raw.limit
+      if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 100) {
+        throw new TeamWorkflowError('team_read_memory: limit must be an integer between 1 and 100.', 'INVALID_ARGS')
+      }
+      const offset = raw.offset === undefined ? 0 : raw.offset
+      if (typeof offset !== 'number' || !Number.isInteger(offset) || offset < 0) {
+        throw new TeamWorkflowError('team_read_memory: offset must be a non-negative integer.', 'INVALID_ARGS')
+      }
+      const detail = raw.detail === undefined ? 'summary' : raw.detail
+      if (detail !== 'summary' && detail !== 'full') {
+        throw new TeamWorkflowError('team_read_memory: detail must be summary or full.', 'INVALID_ARGS')
+      }
       const agent = requireAgent(exec)
-      return readTeamMemory(workspaceOf(agent), layer, query)
+      const result = readTeamMemory(workspaceOf(agent), layer, query) as Record<string, any>
+      const paging: Record<string, { returned: number; total: number; hasMore: boolean }> = {}
+      for (const key of ['project', 'consensus'] as const) {
+        const all = result[key]
+        if (!Array.isArray(all)) continue
+        const page = all.slice(offset, offset + limit).map(entry => {
+          if (detail === 'full' || typeof entry.text !== 'string' || entry.text.length <= 240) {
+            return detail === 'full' ? entry : { ...entry, textTruncated: false }
+          }
+          return { ...entry, text: `${entry.text.slice(0, 240)}…`, textTruncated: true, textChars: entry.text.length }
+        })
+        result[key] = page
+        paging[key] = { returned: page.length, total: all.length, hasMore: offset + limit < all.length }
+      }
+      result.paging = { offset, limit, detail, layers: paging }
+      return result
     },
   )
 
@@ -862,6 +968,34 @@ function buildGateTools(ctx: TeamHostContext, getHitl: () => HitlMode): ToolDefi
   return [begin, status, handoff, recordReview, escalate, readMemory, addMemory, askUser, requestApproval]
 }
 
+function attachMemoryContributions(
+  ctx: TeamHostContext,
+  agent: any,
+  workspace: string,
+  audience: 'orchestrator' | TeamRoleId,
+): void {
+  try {
+    const staticDispose = agent.ctx.systemPrompt.section({
+      name: MEMORY_SECTION_NAME,
+      order: MEMORY_SLICE_ORDER,
+      text: () => buildMemoryStaticSection(workspace, audience),
+      interpolate: false,
+    })
+    if (typeof staticDispose === 'function') ctx.effect(() => staticDispose)
+    if (typeof agent.ctx.systemPrompt.context === 'function') {
+      const dynamicDispose = agent.ctx.systemPrompt.context({
+        name: MEMORY_CONTEXT_NAME,
+        order: MEMORY_CONTEXT_ORDER,
+        text: () => buildMemoryDynamicContext(workspace, audience),
+        interpolate: false,
+      })
+      if (typeof dynamicDispose === 'function') ctx.effect(() => dynamicDispose)
+    }
+  } catch (error) {
+    logProblem(ctx, 'memory contribution wiring', error)
+  }
+}
+
 function handleAgentCreated(ctx: TeamHostContext, payload: any): void {
   const agent = payload?.agent
   if (agent === undefined) return
@@ -897,12 +1031,7 @@ function handleAgentCreated(ctx: TeamHostContext, payload: any): void {
       // Agent context, so sibling roles never see each other's slice.
       const workspace = workspaceOf(agent)
       const role = composed as TeamRoleId
-      const dispose = agent.ctx.systemPrompt.section({
-        name: MEMORY_SECTION_NAME,
-        order: MEMORY_SLICE_ORDER,
-        text: () => buildMemorySliceText(workspace, role),
-      })
-      if (typeof dispose === 'function') ctx.effect(() => dispose)
+      attachMemoryContributions(ctx, agent, workspace, role)
       return
     }
     if (isSubagent) {
@@ -936,12 +1065,7 @@ function handleAgentCreated(ctx: TeamHostContext, payload: any): void {
     })
     if (typeof protocolDispose === 'function') ctx.effect(() => protocolDispose)
     const workspace = workspaceOf(agent)
-    const memoryDispose = agent.ctx.systemPrompt.section({
-      name: MEMORY_SECTION_NAME,
-      order: MEMORY_SLICE_ORDER,
-      text: () => buildMemorySliceText(workspace, 'orchestrator'),
-    })
-    if (typeof memoryDispose === 'function') ctx.effect(() => memoryDispose)
+    attachMemoryContributions(ctx, agent, workspace, 'orchestrator')
   } catch (error) {
     logProblem(ctx, 'agent/created protocol wiring', error)
   }

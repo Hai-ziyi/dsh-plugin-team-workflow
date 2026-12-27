@@ -114,11 +114,19 @@ try {
       snapshot.role = ctx.agentPresets.composedPreset(child.ctx)
       snapshot.model = child.model.current()
       const scope = scopeOf(child.ctx)
-      snapshot.assembly = ctx.systemPrompt.assemble({ session: child.session, scope }).then(assembly => ({
-        persona: assembly.sections.find(section => section.name === 'deployment:persona-prefix')?.text ?? '',
-        memorySlice: assembly.sections.find(section => section.name === 'team-workflow:memory-slice')?.text ?? '',
-        memoryOrder: assembly.sections.find(section => section.name === 'team-workflow:memory-slice')?.order,
-      }))
+      snapshot.assembly = ctx.systemPrompt.assemble({ session: child.session, scope }).then(assembly => {
+        const staticText = assembly.sections.find(section => section.name === 'team-workflow:memory-slice')?.text ?? ''
+        const context = assembly.contexts.find(item => item.name === 'team-workflow:memory-context')
+        const dynamicText = context?.text ?? ''
+        return {
+          persona: assembly.sections.find(section => section.name === 'deployment:persona-prefix')?.text ?? '',
+          memorySlice: `${staticText}\n${dynamicText}`.trim(),
+          memoryStatic: staticText,
+          memoryContext: dynamicText,
+          memoryOrder: assembly.sections.find(section => section.name === 'team-workflow:memory-slice')?.order,
+          memoryContextOrder: context?.order,
+        }
+      })
     } catch (error) {
       snapshot.error = error instanceof Error ? error.message : String(error)
     }
@@ -226,8 +234,20 @@ try {
   }
 
   // Architect handoff + child memory slice.
-  const archHandoff = await call('team_handoff', {}, main1)
-  const arch = await spawnAction(main1, archHandoff.action, 'architect')
+  const dispatchStartCount = starts.length
+  const dispatchEndCount = ends.length
+  const archDispatch = await call('team_handoff', { dispatch: true }, main1)
+  assert.equal(archDispatch.dispatched, true)
+  assert.equal(archDispatch.dispatchedTool, 'architect')
+  assert.equal(archDispatch.action, undefined)
+  assert.doesNotMatch(JSON.stringify(archDispatch), /TEAM WORKFLOW HANDOFF|TASK\.md 全文/)
+  const archStarted = await waitFor(() => starts.slice(dispatchStartCount).find(item => item.parentSessionId === main1.id && item.role === 'architect'), 'architect dispatch start')
+  await wait(250)
+  if (ctx.agents.get(archStarted.id) !== undefined) ctx.subagents.interrupt(archStarted.id, { kind: 'ancestor', agent: main1 })
+  const archEnded = await waitFor(() => ends.slice(dispatchEndCount).find(item => item.id === archStarted.id), 'architect dispatch end')
+  assert.equal(archEnded.stopReason, 'aborted')
+  const arch = { started: archStarted, assembly: await archStarted.assembly }
+  summary.checks.dispatch = { dispatched: true, compactResultChars: JSON.stringify(archDispatch).length, promptLeaked: false }
   const archSlice = arch.assembly.memorySlice
   assert.match(archSlice, /PROJECT_SENTINEL_P3/)
   for (const token of ['REVIEW_SENTINEL_P3', 'IMPL_SENTINEL_P3', 'RELEASE_SENTINEL_P3', 'TOKEN_SENTINEL_P3', 'GENERAL_SENTINEL_P3']) assert.match(archSlice, new RegExp(token))
@@ -304,7 +324,9 @@ try {
   const main2 = await createMain()
   const main2Scope = scopeOf(main2.ctx)
   const main2Assembly = await ctx.systemPrompt.assemble({ session: main2.session, scope: main2Scope })
-  const main2Memory = main2Assembly.sections.find(section => section.name === 'team-workflow:memory-slice')?.text ?? ''
+  const main2StaticMemory = main2Assembly.sections.find(section => section.name === 'team-workflow:memory-slice')?.text ?? ''
+  const main2DynamicContext = main2Assembly.contexts.find(context => context.name === 'team-workflow:memory-context')?.text ?? ''
+  const main2Memory = `${main2StaticMemory}\n${main2DynamicContext}`.trim()
   assert.match(main2Memory, /PROJECT_SENTINEL_P3/)
   assert.match(main2Memory, /最近工作流状态/)
   assert.match(main2Memory, /阶段 3 记忆工作流/)
@@ -314,6 +336,7 @@ try {
   assert.equal(recoveredWorkflow.workflow.status, 'completed')
   summary.checks.newSessionRecovery = {
     sectionExists: true,
+    contextExists: main2Assembly.contexts.some(context => context.name === 'team-workflow:memory-context'),
     characters: main2Memory.length,
     hasProjectMemory: main2Memory.includes('PROJECT_SENTINEL_P3'),
     hasWorkflowState: main2Memory.includes('最近工作流状态') && main2Memory.includes('completed'),
