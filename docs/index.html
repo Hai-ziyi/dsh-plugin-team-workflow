@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>dsh-plugin-team-workflow · 给你的 AI 配一个团队</title>
+<style>
+  :root {
+    --bg: #0b1220;
+    --card: #101a30;
+    --card2: #16233f;
+    --border: #24355a;
+    --text: #e6edf7;
+    --muted: #8fa3cc;
+    --dim: #6f83ad;
+    --blue: #8fc1ff;
+    --gold: #ffd08f;
+    --green: #8ff0c8;
+    --purple: #b9a3ff;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Segoe UI", system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    line-height: 1.7;
+  }
+  a { color: var(--blue); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .wrap { max-width: 960px; margin: 0 auto; padding: 0 24px; }
+  header {
+    padding: 80px 0 48px;
+    text-align: center;
+    border-bottom: 1px solid var(--border);
+  }
+  .badge {
+    display: inline-block;
+    font-size: 12px;
+    letter-spacing: .14em;
+    color: var(--dim);
+    text-transform: uppercase;
+    margin-bottom: 18px;
+  }
+  h1 {
+    font-size: 40px;
+    font-weight: 700;
+    letter-spacing: -.01em;
+    background: linear-gradient(90deg, var(--blue), var(--purple));
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    margin-bottom: 12px;
+  }
+  .slogan { font-size: 20px; color: var(--text); margin-bottom: 16px; font-weight: 600; }
+  .lead { font-size: 15px; color: var(--muted); max-width: 640px; margin: 0 auto 28px; }
+  .cta { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+  .btn {
+    display: inline-block;
+    padding: 11px 22px;
+    border-radius: 8px;
+    font-size: 14px;
+    font-weight: 600;
+    border: 1px solid var(--border);
+    background: var(--card2);
+    color: var(--text);
+    transition: .15s;
+  }
+  .btn:hover { border-color: var(--blue); color: var(--blue); text-decoration: none; }
+  .btn.primary { background: linear-gradient(90deg, #1b4dff, #6a3dff); border: none; color: #fff; }
+  .btn.primary:hover { color: #fff; opacity: .9; }
+  section { padding: 56px 0; }
+  section + section { border-top: 1px solid var(--border); }
+  h2 { font-size: 24px; font-weight: 700; margin-bottom: 28px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 20px;
+  }
+  .card .name { font-size: 17px; font-weight: 700; margin-bottom: 4px; }
+  .card .role { font-size: 13px; color: var(--dim); margin-bottom: 10px; }
+  .card p { font-size: 13px; color: var(--muted); }
+  .architect { border-top: 3px solid var(--blue); }
+  .guardian { border-top: 3px solid var(--gold); }
+  .coder { border-top: 3px solid var(--green); }
+  .ops { border-top: 3px solid var(--purple); }
+  ul.features { list-style: none; }
+  ul.features li {
+    padding: 14px 0;
+    border-bottom: 1px solid var(--border);
+    font-size: 14px;
+    color: var(--muted);
+  }
+  ul.features li:last-child { border-bottom: none; }
+  ul.features strong { color: var(--text); }
+  .steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
+  .step {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 20px;
+  }
+  .step .num {
+    display: inline-block;
+    width: 26px; height: 26px;
+    border-radius: 50%;
+    background: var(--card2);
+    border: 1px solid var(--border);
+    color: var(--blue);
+    text-align: center;
+    line-height: 24px;
+    font-size: 13px;
+    font-weight: 700;
+    margin-bottom: 10px;
+  }
+  .step p { font-size: 13px; color: var(--muted); }
+  footer { padding: 40px 0 60px; text-align: center; border-top: 1px solid var(--border); }
+  footer .muted { color: var(--dim); font-size: 13px; }
+  code {
+    background: var(--card2);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 1px 6px;
+    font-size: 13px;
+    color: var(--green);
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap">
+    <div class="badge">DeepSeek Harness Plugin</div>
+    <h1>dsh-plugin-team-workflow</h1>
+    <div class="slogan">给你的 AI 配一个团队</div>
+    <p class="lead">一个人写代码，写完自己审，很难不自己糊弄自己。这个插件给 DeepSeek Harness 装上四个角色，让 AI 从「单打独斗」变成「有分工、有审查、有把关」的小团队。</p>
+    <div class="cta">
+      <a class="btn primary" href="https://github.com/Hai-ziyi/dsh-plugin-team-workflow/releases/download/v0.4.0/dsh-plugin-team-workflow-0.4.0.tgz">下载安装包</a>
+      <a class="btn" href="https://github.com/Hai-ziyi/dsh-plugin-team-workflow">查看源码</a>
+    </div>
+  </div>
+</header>
+
+<section>
+  <div class="wrap">
+    <h2>四个角色，各司其职</h2>
+    <div class="grid">
+      <div class="card architect">
+        <div class="name">Architect</div>
+        <div class="role">方案架构师</div>
+        <p>把需求写成结构化方案，先想清楚再动手，不瞎改。</p>
+      </div>
+      <div class="card guardian">
+        <div class="name">Guardian</div>
+        <div class="role">独立审查者</div>
+        <p>只读挑毛病，给 pass / fail 结论，问题打回去重做。</p>
+      </div>
+      <div class="card coder">
+        <div class="name">Coder</div>
+        <div class="role">实施工程师</div>
+        <p>按通过的方案做最小改动，跑测试验证。</p>
+      </div>
+      <div class="card ops">
+        <div class="name">Ops</div>
+        <div class="role">发布运维</div>
+        <p>出发布清单，对外发布前停下来等你点头。</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>它能干什么</h2>
+    <ul class="features">
+      <li><strong>有界循环审查</strong> —— 方案、实施两阶段各自循环，fail 打回，最多 3 轮，不死循环。</li>
+      <li><strong>快慢路径自动分流</strong> —— 确定的小 bug 直接修；新需求、不确定、影响外部的走完整流程。</li>
+      <li><strong>三层团队记忆</strong> —— 项目背景、工作流状态、团队共识自动沉淀，断了接着干。</li>
+      <li><strong>人工审批硬门槛</strong> —— 对外发布、危险操作被硬拦截，必须你批准才执行。</li>
+      <li><strong>只追加历史</strong> —— 每轮方案和审查结论都留档，可追溯、永不覆盖。</li>
+    </ul>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>怎么用</h2>
+    <div class="steps">
+      <div class="step"><div class="num">1</div><p>装好插件，把权限预设切到 <code>ask</code>。</p></div>
+      <div class="step"><div class="num">2</div><p>直接提需求，它自己判断走快路径还是慢路径。</p></div>
+      <div class="step"><div class="num">3</div><p>对外发布、危险操作时，它停下来等你批准。</p></div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <p class="muted">要求 DeepSeek Harness 0.3.0-rc.5+ · 运行时零依赖 · GPL v3</p>
+    <p class="muted" style="margin-top:6px;"><a href="https://github.com/Hai-ziyi/dsh-plugin-team-workflow">GitHub</a> · <a href="https://github.com/Hai-ziyi/dsh-plugin-team-workflow/releases">Releases</a></p>
+  </div>
+</footer>
+
+</body>
+</html>
