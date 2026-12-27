@@ -1,6 +1,6 @@
 # dsh-plugin-team-workflow
 
-DeepSeek Harness（DSH）的四角色团队工作流插件。当前版本 **0.9.0**，四个阶段全部完成，并加入可配置 HITL 审批强度（`on` / `off` / `auto`）及 Plugins 图形化配置页、委派/续接硬 gate、完成后审批、记忆切片相关性排序/预算、跨进程文件锁、记忆语义、任务隔离与凭据脱敏加固。
+DeepSeek Harness（DSH）的四角色团队工作流插件。当前版本 **0.9.1**，兼容 DSH **0.4.0-rc.1**，四个阶段全部完成，并加入可配置 HITL 审批强度（`on` / `off` / `auto`）及 Plugins 图形化配置页、委派/续接硬 gate、完成后审批、记忆切片相关性排序/预算、跨进程文件锁、记忆语义、任务隔离与凭据脱敏加固。
 
 ## 当前能力
 
@@ -80,7 +80,7 @@ DeepSeek Harness（DSH）的四角色团队工作流插件。当前版本 **0.9.
 - 工作区根目录 `AGENTS.md`（主 Agent 与角色自动读取）固化：小 bug 快路径、其余慢路径；未通过 Guardian 终审 pass 不得 commit/tag/push/发布；产物与审查历史只追加不覆盖；对外发布先取得一次性明确批准；令牌只记位置不记值。
 - `tools/pre-execute` 同时强制 **终审 pass 门槛**：`git commit` / `git tag` 在实施阶段 Guardian 终审 pass 之前返回 `TEAM_WORKFLOW_PASS_REQUIRED`；`git push` / 发布同样先检查终审 pass，再走一次性 approval。不存在“用一次批准绕过未通过审查”的路径。
 - 历史目录 `.dsh/team-workflow/history/<workflow-id>/`：每轮 Guardian 审查追加 `TASK-<序号>-<phase>-r<round>.md` 与 `review-<序号>-<phase>-r<round>.json`；使用 `flag: 'wx'` 独占创建，重复保存不覆盖旧轮次。主 TASK.md 可继续修订，但每轮快照不可变。
-- 打包产物为 `dist/dsh-plugin-team-workflow-0.9.0.tgz`（`pnpm pack`）；tarball 只含运行时代码/资产/测试夹具/说明，不含 `node_modules`、`~/.dsh` 或本机绝对路径。运行时 `dependencies` 为空，`devDependencies` 只用于构建与测试，安装为 tarball 依赖时不会安装 devDependencies。
+- 打包产物为 `dist/dsh-plugin-team-workflow-0.9.1.tgz`（`pnpm pack`）；tarball 只含运行时代码/资产/测试夹具/说明，不含 `node_modules`、`~/.dsh` 或本机绝对路径。运行时 `dependencies` 为空，`devDependencies` 只用于构建与测试，安装为 tarball 依赖时不会安装 devDependencies。
 
 ### 版本 0.5.0 的修复与加固
 
@@ -102,7 +102,7 @@ DeepSeek Harness（DSH）的四角色团队工作流插件。当前版本 **0.9.
 
 **终审 pass 门槛不受 hitl 影响**：三个档位下，`git commit` / `git tag` / `git push` / 发布在实施阶段 Guardian 终审 pass 之前仍返回 `TEAM_WORKFLOW_PASS_REQUIRED`；`hitl: off` 和 `auto+never` 只跳过“审批”这一层，不跳过审查纪律。`hitl: on` 的现有行为与全部回归测试保持不变。
 
-**auto 如何读取 policy（按 DSH 0.3.0-rc.5 的 `dsh-user-approval` 源码）**：`ApprovalService` 没有公开的 `getEffectivePolicy(agent)` 方法，但公开了 `overrideOf(session)`（最近一次 `approval/policy` override，或缺省 `undefined`）和公开的 `config.policy`（部署默认值）。本插件按 `overrideOf(root.session) ?? config.policy ?? 'ask'` 在 pre-execute 时只读计算有效 policy；这是当前版本的可靠路径，`never → 直接放行`、`ask → 正常审批` 均按此判定。
+**auto 如何读取 policy（按 DSH 0.4.0-rc.1 的 `dsh-user-approval` 源码，接口与 0.3.0-rc.5 一致）**：`ApprovalService` 没有公开的 `getEffectivePolicy(agent)` 方法，但公开了 `overrideOf(session)`（最近一次 `approval/policy` override，或缺省 `undefined`）和公开的 `config.policy`（部署默认值）。本插件按 `overrideOf(root.session) ?? config.policy ?? 'ask'` 在 pre-execute 时只读计算有效 policy；这是当前版本的可靠路径，`never → 直接放行`、`ask → 正常审批` 均按此判定。
 
 **无只读接口时的 fallback 边界与误判风险**：如果未来或第三方 approval 服务既没有 `overrideOf` 也没有公开的 `config.policy`，`hitl: auto` 无法可靠区分 `never` 的“策略自动拒绝”和 answerer 的“用户主动拒绝”——两者 `approval.request` 都返回 `'rejected'`（`never` 由服务在 dispatch 前直接返回；human reject 也返回同一词表）。出于安全，fallback 不会把 `rejected` 当作信任放行，而是退化为正常 HITL 流程（写 pending，由 `team_request_approval` 调用 `approval.request`；`rejected` 使工作流升级为 `escalated`）。因此 fallback 下 `never` 可能仍被拦截（`auto` 表现得像 `on`），这是已知误判/降级风险；要真正达到 `never` 自动放行，请使用带有上述只读字段的 DSH 版本或显式使用 `hitl: "off"`。`approval.request` 的词表：`allowed-once`（唯一授权）、`rejected`（策略/用户/answerer 拒绝）、`cancelled`（signal abort）、`unavailable`（缺失/抛错/非法 answerer，fail-closed）。
 
@@ -137,6 +137,12 @@ DeepSeek Harness（DSH）的四角色团队工作流插件。当前版本 **0.9.
 - 每个 slice 分组先按相关性、再按 `updatedAt`（其次 `createdAt`）排序，在 24 条 / 约 6000 字符预算内选取；选中后恢复时间顺序输出，保证 prompt 稳定、可读。匹配到的旧但重要条目可以优先于更新但与当前任务无关的条目；没有查询命中时退回原来的新近度顺序。
 - 测试新增 `memory slice ranking keeps an older entry relevant to the active workflow ahead of newer unrelated entries`：在 30 条更新的无关条目中，较旧但含 `POW_UNIQUE` 的项目记忆仍进入切片，最旧的 6 条无关条目被省略。
 
+### 版本 0.9.1：DSH 0.4.0-rc.1 兼容修复
+
+- `engines.dsh` 从 `^0.3.0-rc.5` 更新为 `^0.4.0-rc.1`，解除 DSH 0.4.0-rc.1 对 bundle 的 `incompatible-version` 拒绝。
+- 按 DSH 升级指南 `v0.4.0-alpha.1` / `v0.4.0-alpha.2` / `v0.4.0-alpha.3` 核对本插件使用面：插件不引用 `agentCarrier`、`agentLoop.create`、`ctx.timer`、`parentAgentOptionsForDelegation`、`workspace/follow`、`session/search`、`ctx.forge`、`agent/request-error` 或 `dsh-llm/types`；无用 `ctx.on(..., boolean)` prepend 简写；未使用 PTC/Computer Use/Forge/Auxiliary model/Workspace Files/Session Search/Transcript width 等变更面。此次修复为声明范围过窄（stale declaration），未发现需要迁移的运行时 API。
+- 重新加载、测试、打包并 live 验证于 DSH 0.4.0-rc.1。
+
 ## 文件结构
 
 | 路径 | 作用 |
@@ -164,7 +170,7 @@ DeepSeek Harness（DSH）的四角色团队工作流插件。当前版本 **0.9.
 
 ### 另一台机器安装
 
-前置：DSH **0.3.0-rc.5 或更高** 的 0.3.x 版本（`package.json` 的 `engines.dsh` 已声明）、`git` 在 PATH 上（Guardian 的只读 `git_diff` 需要）。运行时不需 `npm install` 任何依赖。
+前置：DSH **0.4.0-rc.1 或更高** 的 0.4.x 版本（`package.json` 的 `engines.dsh` 已声明为 `^0.4.0-rc.1`）、`git` 在 PATH 上（Guardian 的只读 `git_diff` 需要）。运行时不需 `npm install` 任何依赖。
 
 **方式 A：本地目录**
 
@@ -181,7 +187,7 @@ pnpm run build
 pnpm pack --pack-destination dist
 ```
 
-得到 `dist/dsh-plugin-team-workflow-0.9.0.tgz`；将它复制到另一台机器后，在 DSH **Plugins → Add plugin** 选择该 tarball（或通过 `dsh plugin --profile <profile> add <tgz 路径>`）。本机已用**相同的 tarball 安装到隔离 profile** 做等价验证（见下方分发验证），tarball 内无 `node_modules`、无本机绝对路径、无 profile 状态文件。
+得到 `dist/dsh-plugin-team-workflow-0.9.1.tgz`；将它复制到另一台机器后，在 DSH **Plugins → Add plugin** 选择该 tarball（或通过 `dsh plugin --profile <profile> add <tgz 路径>`）。本机已用**相同的 tarball 安装到隔离 profile** 做等价验证（见下方分发验证），tarball 内无 `node_modules`、无本机绝对路径、无 profile 状态文件。
 
 ### HITL 审批强度（on / off / auto）与把 approval 预设切到 ask
 
@@ -229,7 +235,7 @@ pnpm test
 
 完整结果：[test/results/phase3-live-verification.json](<C:/Users/Administrator/Documents/deepseek-harness/default-workspace/dsh-plugin-team-workflow/test/results/phase3-live-verification.json>)。
 
-**分发等价验证**：`pnpm pack` 生成的 `dist/dsh-plugin-team-workflow-0.9.0.tgz` 经 `tar -tzf` 检查包含 `lib/`、`src/`、`client.js`、`cordis.patch.yml`、`locale/`、`icon.svg`、README、测试和 scripts，**不含 `node_modules`、`.dsh/` 状态或本机绝对路径**。在隔离 profile 中用 `"dsh-plugin-team-workflow": "file:./dsh-plugin-team-workflow-0.9.0.tgz"` 安装（pnpm 提取出的真实包副本，非 workspace link），再完整运行本 README 描述的 `verify-phase3.mjs`，全部通过；结果为 [test/results/phase9-distribution-live-verification.json](<C:/Users/Administrator/Documents/deepseek-harness/default-workspace/dsh-plugin-team-workflow/test/results/phase9-distribution-live-verification.json>)。`verify-phase3.mjs` 的慢路径会先放一个陈旧的根 `TASK.md` 哨兵，确认它被 baseline 判定忽略，再写新 TASK；同时继续验证终审 pass 门槛（`beforeFinalPass.reason=TEAM_WORKFLOW_PASS_REQUIRED`、fake shell 执行 0 次）。
+**分发等价验证**：`pnpm pack` 生成的 `dist/dsh-plugin-team-workflow-0.9.1.tgz` 经 `tar -tzf` 检查包含 `lib/`、`src/`、`client.js`、`cordis.patch.yml`、`locale/`、`icon.svg`、README、测试和 scripts，**不含 `node_modules`、`.dsh/` 状态或本机绝对路径**。在隔离 profile 中用 `"dsh-plugin-team-workflow": "file:./dsh-plugin-team-workflow-0.9.1.tgz"` 安装（pnpm 提取出的真实包副本，非 workspace link），再完整运行本 README 描述的 `verify-phase3.mjs`，全部通过；结果为 [test/results/phase9_1-distribution-live-verification.json](<C:/Users/Administrator/Documents/deepseek-harness/default-workspace/dsh-plugin-team-workflow/test/results/phase9_1-distribution-live-verification.json>)。`verify-phase3.mjs` 的慢路径会先放一个陈旧的根 `TASK.md` 哨兵，确认它被 baseline 判定忽略，再写新 TASK；同时继续验证终审 pass 门槛（`beforeFinalPass.reason=TEAM_WORKFLOW_PASS_REQUIRED`、fake shell 执行 0 次）。
 
 CUA 截图级视觉检查仍因应用授权超时未做；界面可见性由运行中的 `plugin_manager` active 行、当前主会话收到的新工具 schema / 阶段 3 协议、实际工具调用和上述运行时证据证明。
 
@@ -246,7 +252,7 @@ CUA 截图级视觉检查仍因应用授权超时未做；界面可见性由运�
 | 7 | 记忆跨会话恢复：新会话取到项目背景、工作流状态、上次结论 | 已验证 | `verify-phase3.mjs` main2 在未调用任何工具时的首轮 system prompt memory-slice 包含项目哨兵、最近 workflow、completed、上次 PASS 摘要、TASK.md 版本；`team_read_memory` 恢复 snapshot |
 | 8 | 循环有终止条件，超轮次或真修不动停下 | 已验证 | 上限制 3 轮并自动 `escalated`（状态机 + live gate）；`team_escalate` 手动停止；达到上限后 `team_handoff` 返回 gate closed |
 | 9 | 对外发布前停下等一次性明确批准 | 部分验证（等价方式） | 真实 `tools/pre-execute` 硬拦截 → pending；真实 `approval.request` 由测试 answerer 返回 allowed-once 后仅执行一次、grant 消费；rejected 升级且执行计数不变；未由真人点击实际弹窗（当前会话权限是 never，需切 ask） |
-| 10 | 可脱离本机 profile 独立安装到另一台 DSH 0.3.0-rc.5+ | 部分验证（等价） | 已打包并从 tarball 安装到全新隔离 profile 且完整 live 验证通过；**未在另一台物理机器或另一个 DSH 版本上实测**；跨机验证方式：复制 tgz 到目标机，在 Plugins→Add plugin 安装，再按本 README 的 `verify-phase3.mjs` 步骤验证 |
+| 10 | 可脱离本机 profile 独立安装到另一台 DSH 0.4.0-rc.1+ | 部分验证（等价） | 已打包并从 tarball 安装到隔离 profile 且完整 live 验证通过；**未在另一台物理机器或另一个 DSH 版本上实测**；跨机验证方式：复制 tgz 到目标机，在 Plugins→Add plugin 安装，再按本 README 的 `verify-phase3.mjs` 步骤验证 |
 
 ## Model Experience
 
