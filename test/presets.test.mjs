@@ -65,7 +65,7 @@ test('the bundle root and display metadata are complete', () => {
   const rootRow = byId.get('team-workflow')
   assert.deepEqual(rootRow, { id: 'team-workflow', name: manifest.name, config: {} })
   assert.equal(manifest.dsh.bundle.patch, './cordis.patch.yml')
-  assert.equal(manifest.engines.dsh, '^0.4.0-rc.1')
+  assert.equal(manifest.engines.dsh, '^0.4.0-rc.2')
   assert.ok(inserted.length === 10, 'bundle root, four delegation tools, gate plugin and four preset rows')
   for (const name of ['en', 'zh']) {
     const locale = JSON.parse(readFileSync(join(root, 'locale', `${name}.json`), 'utf8'))
